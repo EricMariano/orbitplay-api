@@ -6,7 +6,7 @@ import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { GAME_IDS, SEED_EMAILS, SEED_PASSWORD } from '../src/infra/database/seed';
 import { redisConnectionOptions } from '../src/infra/queue/connection';
-import { MAIN_QUEUE } from '../src/infra/queue/queue.constants';
+import { BUILD_QUEUE, MAIN_QUEUE } from '../src/infra/queue/queue.constants';
 import { closeWorkerDeps, createWorkerDeps } from '../src/workers/deps';
 import { handleJob } from '../src/workers/handle-job';
 import { createE2EApp } from './helpers/e2e-app';
@@ -37,6 +37,7 @@ describe('Tests wizard — M5 (e2e)', () => {
   let app: INestApplication;
   let sql: postgres.Sql;
   let worker: Worker;
+  let buildWorker: Worker;
   let workerDeps: Awaited<ReturnType<typeof createWorkerDeps>>;
   let studioToken: string;
   let playerToken: string;
@@ -65,7 +66,11 @@ describe('Tests wizard — M5 (e2e)', () => {
     worker = new Worker(MAIN_QUEUE, (job) => handleJob(job, workerDeps), {
       connection: redisConnectionOptions(process.env.REDIS_URL ?? 'redis://localhost:6379'),
     });
+    buildWorker = new Worker(BUILD_QUEUE, (job) => handleJob(job, workerDeps), {
+      connection: redisConnectionOptions(process.env.REDIS_URL ?? 'redis://localhost:6379'),
+    });
     await worker.waitUntilReady();
+    await buildWorker.waitUntilReady();
 
     studioToken = await bearer(app, SEED_EMAILS.studio);
     playerToken = await bearer(app, SEED_EMAILS.player);
@@ -74,6 +79,7 @@ describe('Tests wizard — M5 (e2e)', () => {
 
   afterAll(async () => {
     await worker.close();
+    await buildWorker.close();
     await closeWorkerDeps(workerDeps);
     await sql.end({ timeout: 5 });
     await app.close();

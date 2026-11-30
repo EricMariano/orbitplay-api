@@ -26,6 +26,7 @@ const validEnv = {
   PASSWORD_RESET_TTL: '1h',
   CHAT_MESSAGE_THROTTLE_TTL: '10',
   CHAT_MESSAGE_THROTTLE_LIMIT: '10',
+  BUILD_VALIDATE_CONCURRENCY: '1',
 };
 
 describe('validateEnv', () => {
@@ -81,6 +82,12 @@ describe('validateEnv', () => {
     expect(() =>
       validateEnv({ ...validEnv, WEB_ORIGIN: 'http://localhost:5173,nope' }),
     ).toThrowError(/WEB_ORIGIN/);
+  });
+
+  it.each(['0', '-1', '1.5', 'two'])('rejects BUILD_VALIDATE_CONCURRENCY=%s', (value) => {
+    expect(() => validateEnv({ ...validEnv, BUILD_VALIDATE_CONCURRENCY: value })).toThrowError(
+      /BUILD_VALIDATE_CONCURRENCY/,
+    );
   });
 
   it('rejects an invalid duration format', () => {

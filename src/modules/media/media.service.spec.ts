@@ -103,6 +103,7 @@ describe('MediaService', () => {
       abortMultipartUpload: vi.fn().mockResolvedValue(undefined),
       copyObject: vi.fn(),
       putObject: vi.fn().mockResolvedValue(undefined),
+      putObjectStream: vi.fn().mockResolvedValue(undefined),
       exists: vi.fn(),
       stat: vi.fn(),
       getObjectStream: vi.fn(),

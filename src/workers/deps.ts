@@ -8,7 +8,7 @@ import { validateEnv } from '../config/env.schema';
 import type { Database } from '../infra/database/database.module';
 import * as schema from '../infra/database/schema';
 import { redisConnectionOptions } from '../infra/queue/connection';
-import { MAIN_QUEUE } from '../infra/queue/queue.constants';
+import { BUILD_QUEUE, MAIN_QUEUE } from '../infra/queue/queue.constants';
 import { attachRedisErrorLogging } from '../infra/redis/redis-error-logging';
 import { ClamdScannerAdapter } from '../infra/scanner/clamd-scanner.adapter';
 import { SkippedScannerAdapter } from '../infra/scanner/skipped-scanner.adapter';
@@ -22,6 +22,8 @@ export interface WorkerDeps {
   sql: postgres.Sql;
   /** Lets a processor re-enqueue work (the reconciliation sweep, OPS-01). */
   queue: Queue;
+  /** Same, for `build.validate` — it lives on its own queue (see `BUILD_QUEUE`). */
+  buildQueue: Queue;
   /** Plain ioredis client — same store the API's heartbeat keys live in (see `heartbeat.store.ts`). */
   redis: Redis;
   /** ClamAV in real runs; the `skipped` no-op only with the dev bypass — see `processBuildValidate`. */
@@ -53,18 +55,23 @@ export async function createWorkerDeps(): Promise<WorkerDeps> {
     new ConfigService({ storage: config.storage }) as ConfigService,
   );
   const queue = new Queue(MAIN_QUEUE, { connection: redisConnectionOptions(config.redis.url) });
+  const buildQueue = new Queue(BUILD_QUEUE, {
+    connection: redisConnectionOptions(config.redis.url),
+  });
   const redis = new Redis(config.redis.url, { maxRetriesPerRequest: null });
   const logRedis = (message: string) => console.error(`[worker] ${message}`);
   attachRedisErrorLogging(queue, 'redis queue', logRedis);
+  attachRedisErrorLogging(buildQueue, 'redis build queue', logRedis);
   attachRedisErrorLogging(redis, 'redis client', logRedis);
   const scanner = config.builds.malwareScanBypass
     ? new SkippedScannerAdapter()
     : new ClamdScannerAdapter(config.builds.clamd);
-  return { db, storage, sql, queue, redis, scanner };
+  return { db, storage, sql, queue, buildQueue, redis, scanner };
 }
 
 export async function closeWorkerDeps(deps: WorkerDeps): Promise<void> {
   await deps.queue.close();
+  await deps.buildQueue.close();
   await deps.redis.quit();
   await deps.sql.end({ timeout: 5 });
 }

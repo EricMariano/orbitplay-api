@@ -5,7 +5,13 @@ import {
   contentTypeFor,
   extractWebBuild,
   inspectWebBuild,
+  readZipTail,
+  WEB_BUILD_MAX_UNPACKED_BYTES,
   WEB_BUILD_MAX_ZIP_BYTES,
+  webBuildFailure,
+  type WebBuildExtraction,
+  type WebBuildInspection,
+  type WebBuildPlan,
 } from '../modules/builds/web-build';
 import { validatedBuildStorageKey, webBuildPrefix } from '../modules/tests/storage-key';
 import type { ScanResult } from '../shared/ports/malware-scanner.port';
@@ -53,7 +59,16 @@ const FORMAT_SIGNATURES: Record<string, readonly number[]> = {
  * `plugin_manifest` is a reserved future step
  * (ORB-M6-02 scope) and is never instantiated here.
  */
-export async function processBuildValidate(deps: WorkerDeps, buildId: string): Promise<void> {
+export interface BuildValidateOptions {
+  /** Real-bytes ceiling when unpacking a web build; the specs lower it. */
+  webMaxUnpackedBytes?: number;
+}
+
+export async function processBuildValidate(
+  deps: WorkerDeps,
+  buildId: string,
+  options: BuildValidateOptions = {},
+): Promise<void> {
   const rows = await deps.db.select().from(builds).where(eq(builds.id, buildId)).limit(1);
   const build = rows[0];
   if (!build) throw new Error(`build ${buildId} not found`);
@@ -126,6 +141,7 @@ export async function processBuildValidate(deps: WorkerDeps, buildId: string): P
   if (build.platform === 'web' && ext === 'zip') {
     const planned = await planWebBuild(deps, validatedKey, meta.sizeBytes);
     if (!planned.ok) {
+      console.warn(`[worker] build ${buildId}: web build rejected (${planned.code})`);
       await fail(deps, buildId, 'metadata', planned.reason);
       return;
     }
@@ -161,7 +177,7 @@ export async function processBuildValidate(deps: WorkerDeps, buildId: string): P
         'ready',
         `Nenhuma ameaça encontrada (${scan.engine}, assinaturas ${scan.signatures})`,
       );
-      if (web) await publishWebBuild(deps, build, web);
+      if (web && !(await publishWebBuild(deps, build, validatedKey, web, options))) return;
       await approve(deps, build, validatedKey, meta.sizeBytes);
       return;
     case 'skipped':
@@ -172,7 +188,7 @@ export async function processBuildValidate(deps: WorkerDeps, buildId: string): P
         'ready',
         'Verificação de malware PULADA (BUILD_MALWARE_SCAN_BYPASS, só em desenvolvimento)',
       );
-      if (web) await publishWebBuild(deps, build, web);
+      if (web && !(await publishWebBuild(deps, build, validatedKey, web, options))) return;
       await approve(deps, build, validatedKey, meta.sizeBytes);
       return;
     case 'infected':
@@ -248,25 +264,19 @@ async function approve(
   }
 }
 
-type WebBuildPlan = { zip: Uint8Array; root: string; fileCount: number };
-
-/** Reads the validated copy (bounded) and checks it can run in the browser. */
+/**
+ * Checks the validated copy can run in the browser from its central
+ * directory alone: the object is streamed once and only its tail is kept
+ * (`readZipTail`), so memory does not grow with the zip.
+ */
 async function planWebBuild(
   deps: WorkerDeps,
   validatedKey: string,
   sizeBytes: number,
-): Promise<({ ok: true } & WebBuildPlan) | { ok: false; reason: string }> {
-  if (sizeBytes > WEB_BUILD_MAX_ZIP_BYTES) {
-    return { ok: false, reason: 'Build web grande demais para rodar no navegador (máx. 200 MB)' };
-  }
-  const chunks: Buffer[] = [];
-  for await (const chunk of await deps.storage.getObjectStream(validatedKey)) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array));
-  }
-  const zip = new Uint8Array(Buffer.concat(chunks));
-  const inspection = inspectWebBuild(zip);
-  if (!inspection.ok) return inspection;
-  return { ok: true, zip, root: inspection.root, fileCount: inspection.fileCount };
+): Promise<WebBuildInspection> {
+  if (sizeBytes > WEB_BUILD_MAX_ZIP_BYTES) return webBuildFailure('WEB_BUILD_ZIP_TOO_LARGE');
+  const tail = await readZipTail(await deps.storage.getObjectStream(validatedKey));
+  return inspectWebBuild(tail.bytes, tail.offset);
 }
 
 const WEB_UPLOAD_CONCURRENCY = 8;
@@ -274,30 +284,43 @@ const WEB_UPLOAD_CONCURRENCY = 8;
 /**
  * Unpacks the scanned zip under `webBuildPrefix`, before the build is
  * approved — so a `validated` web build always has its files in place. Any
- * leftovers from an earlier run go first; a storage error throws so the job
- * is retried, like a scanner outage.
+ * leftovers from an earlier run go first. The zip is streamed from storage
+ * and each file is uploaded as it inflates (`extractWebBuild`). A zip bomb, a
+ * corrupt zip or a storage error removes whatever was already stored and
+ * fails the build with a stable reason; the job itself ends normally.
+ * `true` when the files are in place.
  */
 async function publishWebBuild(
   deps: WorkerDeps,
   build: BuildRow,
+  validatedKey: string,
   web: WebBuildPlan,
-): Promise<void> {
+  options: BuildValidateOptions,
+): Promise<boolean> {
   const prefix = webBuildPrefix(build.organizationId, build.testId, build.id);
-  const files = extractWebBuild(web.zip, web.root);
-  await deps.storage.removePrefix(prefix);
-  for (let i = 0; i < files.length; i += WEB_UPLOAD_CONCURRENCY) {
-    await Promise.all(
-      files
-        .slice(i, i + WEB_UPLOAD_CONCURRENCY)
-        .map((file) =>
-          deps.storage.putObject(
-            prefix + file.path,
-            Buffer.from(file.bytes),
-            contentTypeFor(file.path),
-          ),
-        ),
-    );
+  let outcome: WebBuildExtraction;
+  try {
+    await deps.storage.removePrefix(prefix);
+    outcome = await extractWebBuild(await deps.storage.getObjectStream(validatedKey), web, {
+      maxUnpackedBytes: options.webMaxUnpackedBytes ?? WEB_BUILD_MAX_UNPACKED_BYTES,
+      maxConcurrentUploads: WEB_UPLOAD_CONCURRENCY,
+      upload: (path, body) =>
+        deps.storage.putObjectStream(prefix + path, body, contentTypeFor(path)),
+    });
+  } catch (err) {
+    console.error(`[worker] build ${build.id}: web build publish failed: ${String(err)}`);
+    outcome = webBuildFailure('WEB_BUILD_PUBLISH_FAILED');
   }
+  if (outcome.ok) return true;
+
+  console.warn(`[worker] build ${build.id}: web build rejected (${outcome.code})`);
+  await deps.storage
+    .removePrefix(prefix)
+    .catch((err: unknown) =>
+      console.error(`[worker] build ${build.id}: cleanup of ${prefix} failed: ${String(err)}`),
+    );
+  await fail(deps, build.id, 'metadata', outcome.reason);
+  return false;
 }
 
 async function recordScan(

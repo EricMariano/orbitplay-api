@@ -23,6 +23,9 @@ import type {
   StoragePort,
 } from '../../shared/ports/storage.port';
 
+/** Part size for `putObjectStream` — the S3 minimum (every part but the last must reach it). */
+const STREAM_PART_BYTES = 5 * 1024 * 1024;
+
 /**
  * MinIO storage adapter — the StoragePort implementation used in ALL
  * environments. MinIO speaks the S3 protocol, so we use @aws-sdk/client-s3 as
@@ -151,6 +154,54 @@ export class MinioStorageAdapter implements StoragePort {
         ContentLength: body.length,
       }),
     );
+  }
+
+  async putObjectStream(key: string, body: Readable, contentType: string): Promise<void> {
+    // A plain PUT needs the length up front, so the body is cut into
+    // multipart parts as it arrives; a body smaller than one part is a single PUT.
+    let part: Buffer[] = [];
+    let partBytes = 0;
+    let uploadId: string | undefined;
+    const parts: MultipartPart[] = [];
+    const flush = async () => {
+      uploadId ??= await this.createMultipartUpload(key, contentType);
+      const partNumber = parts.length + 1;
+      const chunk = Buffer.concat(part);
+      part = [];
+      partBytes = 0;
+      const out = await this.client.send(
+        new UploadPartCommand({
+          Bucket: this.bucket,
+          Key: key,
+          UploadId: uploadId,
+          PartNumber: partNumber,
+          Body: chunk,
+          ContentLength: chunk.length,
+        }),
+      );
+      if (!out.ETag)
+        throw new Error(`MinIO did not return an ETag for part ${partNumber} of ${key}`);
+      parts.push({ partNumber, etag: out.ETag });
+    };
+    try {
+      // Pulling the next chunk only after the previous part went out is the backpressure.
+      for await (const chunk of body) {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array);
+        part.push(buf);
+        partBytes += buf.length;
+        if (partBytes >= STREAM_PART_BYTES) await flush();
+      }
+      if (!uploadId) {
+        await this.putObject(key, Buffer.concat(part), contentType);
+        return;
+      }
+      if (partBytes > 0) await flush();
+      await this.completeMultipartUpload(key, uploadId, parts);
+    } catch (err) {
+      if (uploadId) await this.abortMultipartUpload(key, uploadId);
+      body.destroy();
+      throw err;
+    }
   }
 
   async exists(key: string): Promise<boolean> {

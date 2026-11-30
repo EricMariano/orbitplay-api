@@ -86,6 +86,8 @@ export function buildConfig(env: Env) {
       messageThrottleLimit: env.CHAT_MESSAGE_THROTTLE_LIMIT,
     },
     builds: {
+      /** `build.validate` jobs one worker process runs at once. */
+      validateConcurrency: env.BUILD_VALIDATE_CONCURRENCY,
       malwareScanBypass: env.BUILD_MALWARE_SCAN_BYPASS,
       clamd: {
         host: env.CLAMD_HOST ?? 'localhost',

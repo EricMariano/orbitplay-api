@@ -2,6 +2,17 @@ import type { JobsOptions } from 'bullmq';
 
 /** Names of the BullMQ queues. Keep in sync with the worker process. */
 export const MAIN_QUEUE = 'main';
+/**
+ * `build.validate` only. Its own queue so the worker caps how many builds it
+ * unpacks/scans at once (`BUILD_VALIDATE_CONCURRENCY`) — BullMQ's
+ * concurrency is per worker, not per job name.
+ */
+export const BUILD_QUEUE = 'builds';
+
+/** The queue a job is enqueued on (and the one `ensureJobEnqueued` looks it up in). */
+export function queueNameFor(jobName: string): string {
+  return jobName === JobName.BUILD_VALIDATE ? BUILD_QUEUE : MAIN_QUEUE;
+}
 
 /** Job names handled on the main queue (extended as features land). */
 export const JobName = {

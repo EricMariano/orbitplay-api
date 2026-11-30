@@ -27,7 +27,18 @@ const baseEnv = {
   PASSWORD_RESET_TTL: '1h',
   CHAT_MESSAGE_THROTTLE_TTL: '10',
   CHAT_MESSAGE_THROTTLE_LIMIT: '10',
+  BUILD_VALIDATE_CONCURRENCY: '1',
 };
+
+describe('buildConfig — build validation concurrency', () => {
+  it('exposes BUILD_VALIDATE_CONCURRENCY to the worker', () => {
+    expect(buildConfig(validateEnv({ ...baseEnv })).builds.validateConcurrency).toBe(1);
+    expect(
+      buildConfig(validateEnv({ ...baseEnv, BUILD_VALIDATE_CONCURRENCY: '2' })).builds
+        .validateConcurrency,
+    ).toBe(2);
+  });
+});
 
 describe('buildConfig — BUILD_MALWARE_SCAN_BYPASS', () => {
   it('is off unless explicitly enabled', () => {

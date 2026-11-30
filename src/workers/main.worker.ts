@@ -3,7 +3,9 @@ import { Worker, type Job } from 'bullmq';
 import { redisConnectionOptions } from '../infra/queue/connection';
 import { attachRedisErrorLogging } from '../infra/redis/redis-error-logging';
 import { withTimeout } from '../shared/util/with-timeout';
-import { JobName, MAIN_QUEUE } from '../infra/queue/queue.constants';
+import { BUILD_QUEUE, JobName, MAIN_QUEUE } from '../infra/queue/queue.constants';
+import { buildConfig } from '../config/configuration';
+import { validateEnv } from '../config/env.schema';
 import { closeWorkerDeps, createWorkerDeps } from './deps';
 import { handleJob } from './handle-job';
 
@@ -22,15 +24,31 @@ const BOOT_REDIS_TIMEOUT_MS = 15_000;
 
 async function main(): Promise<void> {
   const deps = await createWorkerDeps();
+  const config = buildConfig(validateEnv(process.env));
   const worker = new Worker(MAIN_QUEUE, (job: Job) => handleJob(job, deps), {
     connection: connectionFromEnv(),
   });
+  // `build.validate` streams and unpacks zips and waits on ClamAV: its own
+  // worker, capped by BUILD_VALIDATE_CONCURRENCY, bounds the memory/CPU it takes.
+  const buildWorker = new Worker(BUILD_QUEUE, (job: Job) => handleJob(job, deps), {
+    connection: connectionFromEnv(),
+    concurrency: config.builds.validateConcurrency,
+  });
 
-  worker.on('ready', () => console.log(`[worker] ready, consuming "${MAIN_QUEUE}"`));
-  worker.on('completed', (job) => console.log(`[worker] completed ${job.id} (${job.name})`));
-  worker.on('failed', (job, err) => console.error(`[worker] failed ${job?.id}: ${err.message}`));
-  // BullMQ: a Worker without an 'error' listener can stop processing on connection errors.
-  attachRedisErrorLogging(worker, 'worker', (message) => console.error(`[worker] ${message}`));
+  for (const [consumer, queue] of [
+    [worker, MAIN_QUEUE],
+    [buildWorker, BUILD_QUEUE],
+  ] as const) {
+    consumer.on('ready', () => console.log(`[worker] ready, consuming "${queue}"`));
+    consumer.on('completed', (job) => console.log(`[worker] completed ${job.id} (${job.name})`));
+    consumer.on('failed', (job, err) =>
+      console.error(`[worker] failed ${job?.id}: ${err.message}`),
+    );
+    // BullMQ: a Worker without an 'error' listener can stop processing on connection errors.
+    attachRedisErrorLogging(consumer, `worker ${queue}`, (message) =>
+      console.error(`[worker] ${message}`),
+    );
+  }
 
   // OPS-01: the reconciliation sweep is itself just a repeatable job on the
   // same queue — `upsertJobScheduler` makes registering it on every worker
@@ -49,7 +67,7 @@ async function main(): Promise<void> {
 
   async function shutdown(): Promise<void> {
     console.log('[worker] shutting down…');
-    await worker.close();
+    await Promise.all([worker.close(), buildWorker.close()]);
     await closeWorkerDeps(deps);
     process.exit(0);
   }
