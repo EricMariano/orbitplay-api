@@ -377,6 +377,7 @@ describe('AuthService password reset', () => {
     findUserById: ReturnType<typeof vi.fn>;
     invalidateUnusedTokens: ReturnType<typeof vi.fn>;
     insertPasswordResetToken: ReturnType<typeof vi.fn>;
+    isPasswordResetTokenUsable: ReturnType<typeof vi.fn>;
     applyPasswordReset: ReturnType<typeof vi.fn>;
     createStudioAccount: ReturnType<typeof vi.fn>;
     insertRefreshToken: ReturnType<typeof vi.fn>;
@@ -408,6 +409,7 @@ describe('AuthService password reset', () => {
       findUserById: vi.fn(),
       invalidateUnusedTokens: vi.fn().mockResolvedValue(undefined),
       insertPasswordResetToken: vi.fn().mockResolvedValue(undefined),
+      isPasswordResetTokenUsable: vi.fn().mockResolvedValue(true),
       applyPasswordReset: vi.fn(),
       createStudioAccount: vi.fn(),
       insertRefreshToken: vi.fn().mockResolvedValue(undefined),
@@ -506,15 +508,32 @@ describe('AuthService password reset', () => {
     expect(token.hashToken).toHaveBeenCalledWith(match![1]);
   });
 
-  it('reset: invalid/used/expired token → 422 and no audit', async () => {
-    repo.applyPasswordReset.mockResolvedValue(null);
+  // B-06: argon2 costs ~64 MiB and tens of ms; a made-up token must not.
+  it('reset: invalid/used/expired token → 422 before any argon2 hash, no audit', async () => {
+    repo.isPasswordResetTokenUsable.mockResolvedValue(false);
 
     await expect(
       service.resetPassword({ token: 'bad-token', password: 'NewPass99' }, req),
+    ).rejects.toMatchObject({
+      status: 422,
+      response: { fieldErrors: { token: expect.any(String) } },
+    });
+
+    expect(repo.isPasswordResetTokenUsable).toHaveBeenCalledWith('hash:bad-token');
+    expect(password.hash).not.toHaveBeenCalled();
+    expect(repo.applyPasswordReset).not.toHaveBeenCalled();
+    expect(drainAuditDrafts(req)).toHaveLength(0);
+  });
+
+  it('reset: a token consumed between the check and the update → still 422, no audit', async () => {
+    repo.isPasswordResetTokenUsable.mockResolvedValue(true);
+    repo.applyPasswordReset.mockResolvedValue(null);
+
+    await expect(
+      service.resetPassword({ token: 'raced-token', password: 'NewPass99' }, req),
     ).rejects.toMatchObject({ status: 422 });
 
-    expect(password.hash).toHaveBeenCalledWith('NewPass99');
-    expect(repo.applyPasswordReset).toHaveBeenCalledWith('hash:bad-token', 'new-argon2-hash');
+    expect(repo.applyPasswordReset).toHaveBeenCalledWith('hash:raced-token', 'new-argon2-hash');
     expect(drainAuditDrafts(req)).toHaveLength(0);
   });
 

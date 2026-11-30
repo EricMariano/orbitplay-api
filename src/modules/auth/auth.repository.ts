@@ -343,6 +343,26 @@ export class AuthRepository {
    * never as a side effect of recovering a password. Returns the user id, or
    * null when the token is invalid/expired/already used.
    */
+  /**
+   * Whether a reset token could still be used (exists, unused, not expired),
+   * without consuming it. A cheap gate before hashing the new password; the
+   * atomic `applyPasswordReset` still has the final word.
+   */
+  async isPasswordResetTokenUsable(tokenHash: string): Promise<boolean> {
+    const rows = await this.db
+      .select({ id: passwordResetTokens.id })
+      .from(passwordResetTokens)
+      .where(
+        and(
+          eq(passwordResetTokens.tokenHash, tokenHash),
+          isNull(passwordResetTokens.usedAt),
+          gt(passwordResetTokens.expiresAt, new Date()),
+        ),
+      )
+      .limit(1);
+    return rows.length > 0;
+  }
+
   async applyPasswordReset(tokenHash: string, passwordHash: string): Promise<string | null> {
     return this.db.transaction(async (tx) => {
       const consumed = await tx

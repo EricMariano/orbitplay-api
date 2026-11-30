@@ -480,14 +480,15 @@ export class AuthService {
 
   async resetPassword(dto: ResetPasswordDto, req: Request): Promise<{ message: string }> {
     const tokenHash = this.token.hashToken(dto.token);
+    const invalidToken = () =>
+      AppException.validation(GENERIC_RESET_TOKEN_ERROR, { token: GENERIC_RESET_TOKEN_ERROR });
+    // A made-up token must not cost an argon2 hash (~64 MiB, tens of ms).
+    if (!(await this.repo.isPasswordResetTokenUsable(tokenHash))) throw invalidToken();
     const passwordHash = await this.password.hash(dto.password);
 
+    // Still atomic: a concurrent reset with the same token may have won.
     const userId = await this.repo.applyPasswordReset(tokenHash, passwordHash);
-    if (!userId) {
-      throw AppException.validation(GENERIC_RESET_TOKEN_ERROR, {
-        token: GENERIC_RESET_TOKEN_ERROR,
-      });
-    }
+    if (!userId) throw invalidToken();
 
     recordAudit(req, {
       action: 'auth.password_reset',
