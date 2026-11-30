@@ -6,6 +6,7 @@ import { withTimeout } from '../shared/util/with-timeout';
 import { JobName, MAIN_QUEUE } from '../infra/queue/queue.constants';
 import { closeWorkerDeps, createWorkerDeps } from './deps';
 import { handleJob } from './handle-job';
+import { workerLogger } from './logger';
 
 /**
  * Standalone job worker — a SEPARATE process from the API (run with
@@ -26,11 +27,15 @@ async function main(): Promise<void> {
     connection: connectionFromEnv(),
   });
 
-  worker.on('ready', () => console.log(`[worker] ready, consuming "${MAIN_QUEUE}"`));
-  worker.on('completed', (job) => console.log(`[worker] completed ${job.id} (${job.name})`));
-  worker.on('failed', (job, err) => console.error(`[worker] failed ${job?.id}: ${err.message}`));
+  worker.on('ready', () => workerLogger.info({ queue: MAIN_QUEUE }, 'worker ready'));
+  worker.on('completed', (job) =>
+    workerLogger.info({ jobId: job.id, job: job.name }, 'job completed'),
+  );
+  worker.on('failed', (job, err) =>
+    workerLogger.error({ jobId: job?.id, job: job?.name, err }, 'job failed'),
+  );
   // BullMQ: a Worker without an 'error' listener can stop processing on connection errors.
-  attachRedisErrorLogging(worker, 'worker', (message) => console.error(`[worker] ${message}`));
+  attachRedisErrorLogging(worker, 'worker', (message) => workerLogger.error(message));
 
   // OPS-01: the reconciliation sweep is itself just a repeatable job on the
   // same queue — `upsertJobScheduler` makes registering it on every worker
@@ -48,7 +53,7 @@ async function main(): Promise<void> {
   );
 
   async function shutdown(): Promise<void> {
-    console.log('[worker] shutting down…');
+    workerLogger.info('worker shutting down');
     await worker.close();
     await closeWorkerDeps(deps);
     process.exit(0);
@@ -58,7 +63,6 @@ async function main(): Promise<void> {
 }
 
 main().catch((error: unknown) => {
-  console.error('[worker] failed to start');
-  console.error(error);
+  workerLogger.fatal({ err: error }, 'worker failed to start');
   process.exit(1);
 });

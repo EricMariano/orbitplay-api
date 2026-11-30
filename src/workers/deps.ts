@@ -15,6 +15,7 @@ import { SkippedScannerAdapter } from '../infra/scanner/skipped-scanner.adapter'
 import { MinioStorageAdapter } from '../infra/storage/minio-storage.adapter';
 import type { MalwareScannerPort } from '../shared/ports/malware-scanner.port';
 import type { StoragePort } from '../shared/ports/storage.port';
+import { workerLogger } from './logger';
 
 export interface WorkerDeps {
   db: Database;
@@ -54,7 +55,7 @@ export async function createWorkerDeps(): Promise<WorkerDeps> {
   );
   const queue = new Queue(MAIN_QUEUE, { connection: redisConnectionOptions(config.redis.url) });
   const redis = new Redis(config.redis.url, { maxRetriesPerRequest: null });
-  const logRedis = (message: string) => console.error(`[worker] ${message}`);
+  const logRedis = (message: string) => workerLogger.error(message);
   attachRedisErrorLogging(queue, 'redis queue', logRedis);
   attachRedisErrorLogging(redis, 'redis client', logRedis);
   const scanner = config.builds.malwareScanBypass
