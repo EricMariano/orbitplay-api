@@ -124,6 +124,15 @@ function isUniqueViolation(err: unknown, constraint: string): boolean {
   return false;
 }
 
+/** A reset token that can still be used: known, unused and not expired. */
+function usableResetToken(tokenHash: string) {
+  return and(
+    eq(passwordResetTokens.tokenHash, tokenHash),
+    isNull(passwordResetTokens.usedAt),
+    gt(passwordResetTokens.expiresAt, new Date()),
+  );
+}
+
 @Injectable()
 export class AuthRepository {
   constructor(@Inject(DRIZZLE) private readonly db: Database) {}
@@ -314,13 +323,7 @@ export class AuthRepository {
     const rows = await this.db
       .update(passwordResetTokens)
       .set({ usedAt: new Date() })
-      .where(
-        and(
-          eq(passwordResetTokens.tokenHash, tokenHash),
-          isNull(passwordResetTokens.usedAt),
-          gt(passwordResetTokens.expiresAt, new Date()),
-        ),
-      )
+      .where(usableResetToken(tokenHash))
       .returning();
     return rows[0] ?? null;
   }
@@ -337,13 +340,6 @@ export class AuthRepository {
   }
 
   /**
-   * Consume the reset token, set the new password hash and revoke every active
-   * refresh token — all in one transaction. Memberships are left alone: a
-   * pending invite is accepted only through its own token (`acceptInvite`),
-   * never as a side effect of recovering a password. Returns the user id, or
-   * null when the token is invalid/expired/already used.
-   */
-  /**
    * Whether a reset token could still be used (exists, unused, not expired),
    * without consuming it. A cheap gate before hashing the new password; the
    * atomic `applyPasswordReset` still has the final word.
@@ -352,29 +348,24 @@ export class AuthRepository {
     const rows = await this.db
       .select({ id: passwordResetTokens.id })
       .from(passwordResetTokens)
-      .where(
-        and(
-          eq(passwordResetTokens.tokenHash, tokenHash),
-          isNull(passwordResetTokens.usedAt),
-          gt(passwordResetTokens.expiresAt, new Date()),
-        ),
-      )
+      .where(usableResetToken(tokenHash))
       .limit(1);
     return rows.length > 0;
   }
 
+  /**
+   * Consume the reset token, set the new password hash and revoke every active
+   * refresh token — all in one transaction. Memberships are left alone: a
+   * pending invite is accepted only through its own token (`acceptInvite`),
+   * never as a side effect of recovering a password. Returns the user id, or
+   * null when the token is invalid/expired/already used.
+   */
   async applyPasswordReset(tokenHash: string, passwordHash: string): Promise<string | null> {
     return this.db.transaction(async (tx) => {
       const consumed = await tx
         .update(passwordResetTokens)
         .set({ usedAt: new Date() })
-        .where(
-          and(
-            eq(passwordResetTokens.tokenHash, tokenHash),
-            isNull(passwordResetTokens.usedAt),
-            gt(passwordResetTokens.expiresAt, new Date()),
-          ),
-        )
+        .where(usableResetToken(tokenHash))
         .returning();
       const row = consumed[0];
       if (!row) return null;
