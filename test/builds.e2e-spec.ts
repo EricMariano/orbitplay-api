@@ -1,6 +1,7 @@
 import type { INestApplication } from '@nestjs/common';
 import { Worker } from 'bullmq';
 import { strToU8, zipSync } from 'fflate';
+import type { Redis } from 'ioredis';
 import postgres from 'postgres';
 import request from 'supertest';
 import { v7 as uuidv7 } from 'uuid';
@@ -8,6 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { GAME_IDS, SEED_EMAILS, SEED_PASSWORD } from '../src/infra/database/seed';
 import { redisConnectionOptions } from '../src/infra/queue/connection';
 import { MAIN_QUEUE } from '../src/infra/queue/queue.constants';
+import { REDIS_CLIENT } from '../src/infra/redis/redis.tokens';
 import { closeWorkerDeps, createWorkerDeps } from '../src/workers/deps';
 import { handleJob } from '../src/workers/handle-job';
 import { createE2EApp } from './helpers/e2e-app';
@@ -443,6 +445,12 @@ describe('Builds — M6 (e2e)', () => {
     expect(asset.status).toBe(200);
     expect(asset.text).toBe('console.log("oi")');
 
+    // M-07: the first file cached where this build's files live, for a minute.
+    const redis = app.get<Redis>(REDIS_CLIENT);
+    const cached = await redis.ttl(`play-build:${buildId}`);
+    expect(cached).toBeGreaterThan(0);
+    expect(cached).toBeLessThanOrEqual(60);
+
     const base = path.replace(/\/index\.html$/, '');
     const forged = base.replace(/\.[^./]+$/, '.forged');
     for (const url of [
@@ -461,6 +469,15 @@ describe('Builds — M6 (e2e)', () => {
       .get(`/sessions/${sessionId}/gameplay`)
       .set('Authorization', `Bearer ${playerToken}`);
     expect(over.body.play).toBeNull();
+
+    // Removing the build deletes its files: the link is dead at once, even
+    // while the play route still has the build's lookup cached.
+    const removed = await request(app.getHttpServer())
+      .delete(`/tests/${testId}/build`)
+      .set('Authorization', `Bearer ${studioToken}`);
+    expect(removed.status).toBe(204);
+    expect(await redis.exists(`play-build:${buildId}`)).toBe(1);
+    expect((await request(app.getHttpServer()).get(path)).status).toBe(404);
   });
 
   it('fails a web build whose zip has no index.html', async () => {
