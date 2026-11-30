@@ -1,7 +1,7 @@
 import type { ConfigService } from '@nestjs/config';
 import type { Request, Response } from 'express';
 import type { Redis } from 'ioredis';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RefreshTokenRow } from '../../infra/database/schema/refresh-tokens';
 import type { UserRow } from '../../infra/database/schema/users';
 import { drainAuditDrafts } from '../../shared/audit/audit-context';
@@ -36,6 +36,9 @@ function makeRes(): Response {
 
 const OTHER_ORG_ID = '01920000-0000-7000-8000-0000000000b7';
 
+/** Small numbers so the doubling and the cap show up in a few attempts. */
+const LOGIN_BACKOFF = { threshold: 3, baseSeconds: 2, maxSeconds: 10, windowSeconds: 3600 };
+
 describe('AuthService login', () => {
   let repo: {
     findUserByEmail: ReturnType<typeof vi.fn>;
@@ -56,6 +59,8 @@ describe('AuthService login', () => {
     ttl: ReturnType<typeof vi.fn>;
     expire: ReturnType<typeof vi.fn>;
     del: ReturnType<typeof vi.fn>;
+    pttl: ReturnType<typeof vi.fn>;
+    set: ReturnType<typeof vi.fn>;
   };
   let service: AuthService;
   let req: Request;
@@ -85,6 +90,7 @@ describe('AuthService login', () => {
       get: vi.fn((key: string) => {
         if (key === 'authThrottle.limit') return 5;
         if (key === 'authThrottle.ttl') return 60;
+        if (key === 'loginBackoff') return LOGIN_BACKOFF;
         if (key === 'jwt.refreshTtlMs') return 7 * 24 * 60 * 60 * 1000;
         if (key === 'isProduction') return false;
         return undefined;
@@ -95,6 +101,8 @@ describe('AuthService login', () => {
       ttl: vi.fn().mockResolvedValue(60),
       expire: vi.fn().mockResolvedValue(1),
       del: vi.fn().mockResolvedValue(1),
+      pttl: vi.fn().mockResolvedValue(-2),
+      set: vi.fn().mockResolvedValue('OK'),
     };
     service = new AuthService(
       repo as unknown as AuthRepository,
@@ -177,6 +185,208 @@ describe('AuthService login', () => {
       ),
     ).rejects.toMatchObject({ status: 401 });
     expect(repo.insertRefreshToken).not.toHaveBeenCalled();
+  });
+});
+
+/** The few Redis commands the login backoff uses, with real TTLs on the (faked) clock. */
+class FakeRedis {
+  private readonly store = new Map<string, { value: string; expiresAt: number | null }>();
+
+  incr = vi.fn(async (key: string) => {
+    const entry = this.live(key);
+    const next = Number(entry?.value ?? 0) + 1;
+    this.store.set(key, { value: String(next), expiresAt: entry?.expiresAt ?? null });
+    return next;
+  });
+
+  expire = vi.fn(async (key: string, seconds: number) => {
+    const entry = this.live(key);
+    if (!entry) return 0;
+    entry.expiresAt = Date.now() + seconds * 1000;
+    return 1;
+  });
+
+  set = vi.fn(async (key: string, value: string, _mode: 'EX', seconds: number) => {
+    this.store.set(key, { value, expiresAt: Date.now() + seconds * 1000 });
+    return 'OK';
+  });
+
+  pttl = vi.fn(async (key: string) => {
+    const entry = this.live(key);
+    if (!entry) return -2;
+    return entry.expiresAt === null ? -1 : entry.expiresAt - Date.now();
+  });
+
+  del = vi.fn(async (...keys: string[]) => keys.filter((key) => this.store.delete(key)).length);
+
+  value(key: string): string | null {
+    return this.live(key)?.value ?? null;
+  }
+
+  private live(key: string) {
+    const entry = this.store.get(key);
+    if (entry?.expiresAt != null && entry.expiresAt <= Date.now()) {
+      this.store.delete(key);
+      return undefined;
+    }
+    return entry;
+  }
+}
+
+describe('AuthService login backoff per (e-mail, IP) — M-06', () => {
+  const VICTIM = 'studio@orbitplay.dev';
+  const RIGHT = 'Orbit@Demo123';
+  const IP_A = '203.0.113.10';
+  const IP_B = '198.51.100.20';
+
+  let redis: FakeRedis;
+  let repo: {
+    findUserByEmail: ReturnType<typeof vi.fn>;
+    findActiveMemberships: ReturnType<typeof vi.fn>;
+    insertRefreshToken: ReturnType<typeof vi.fn>;
+  };
+  let password: { verify: ReturnType<typeof vi.fn>; verifyDummy: ReturnType<typeof vi.fn> };
+  let service: AuthService;
+
+  const reqFrom = (ip: string) => ({ headers: {}, ip }) as unknown as Request;
+  const login = (email: string, pass: string, ip: string) =>
+    service.login({ email, password: pass }, reqFrom(ip), makeRes());
+  const failuresOf = (email: string, ip: string) =>
+    redis.value(`login-backoff:fail:${email}|${ip}`);
+  const waitSecondsOf = async (email: string, ip: string) =>
+    Math.round((await redis.pttl(`login-backoff:wait:${email}|${ip}`)) / 1000);
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-11-30T12:00:00.000Z') });
+    redis = new FakeRedis();
+    repo = {
+      findUserByEmail: vi.fn(async (email: string) => (email === VICTIM ? makeUser() : null)),
+      findActiveMemberships: vi
+        .fn()
+        .mockResolvedValue([
+          { organizationId: ORG_ID, organizationName: 'Studio A', roleKey: 'studio' },
+        ]),
+      insertRefreshToken: vi.fn().mockResolvedValue(undefined),
+    };
+    password = {
+      verify: vi.fn(async (_hash: string, plain: string) => plain === RIGHT),
+      verifyDummy: vi.fn().mockResolvedValue(undefined),
+    };
+    const token = {
+      signAccessToken: vi.fn().mockResolvedValue('access-token'),
+      createRefreshToken: vi.fn().mockResolvedValue({
+        token: 'refresh-raw',
+        tokenId: 'token-id',
+        familyId: 'family-id',
+        tokenHash: 'hash:refresh-raw',
+        expiresAt: new Date('2030-01-01T00:00:00.000Z'),
+      }),
+    };
+    const config = {
+      get: vi.fn((key: string) => {
+        if (key === 'loginBackoff') return LOGIN_BACKOFF;
+        if (key === 'jwt.refreshTtlMs') return 7 * 24 * 60 * 60 * 1000;
+        if (key === 'isProduction') return false;
+        return undefined;
+      }),
+    };
+    service = new AuthService(
+      repo as unknown as AuthRepository,
+      password as unknown as PasswordService,
+      token as unknown as TokenService,
+      config as unknown as ConfigService,
+      redis as unknown as Redis,
+      { sendEmail: vi.fn() } as unknown as NotificationPort,
+    );
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('counts a failure only after the password check failed, never before', async () => {
+    await expect(login(VICTIM, 'wrong', IP_A)).rejects.toMatchObject({ status: 401 });
+
+    expect(failuresOf(VICTIM, IP_A)).toBe('1');
+    expect(password.verify.mock.invocationCallOrder[0]).toBeLessThan(
+      redis.incr.mock.invocationCallOrder[0],
+    );
+
+    // A right password counts nothing — and clears what was there.
+    await login(VICTIM, RIGHT, IP_A);
+    expect(redis.incr).toHaveBeenCalledTimes(1);
+    expect(failuresOf(VICTIM, IP_A)).toBeNull();
+  });
+
+  it('grows the wait: none below the threshold, then base, doubling, up to the cap', async () => {
+    const waits: number[] = [];
+    for (let i = 0; i < 6; i++) {
+      await expect(login(VICTIM, 'wrong', IP_A)).rejects.toMatchObject({ status: 401 });
+      const wait = await waitSecondsOf(VICTIM, IP_A);
+      waits.push(Math.max(wait, 0));
+      vi.advanceTimersByTime(Math.max(wait, 0) * 1000 + 1);
+    }
+
+    // threshold 3, base 2 s, cap 10 s.
+    expect(waits).toEqual([0, 0, 2, 4, 8, 10]);
+  });
+
+  it('answers 429 with Retry-After while waiting, without checking or counting the attempt', async () => {
+    for (let i = 0; i < LOGIN_BACKOFF.threshold; i++) {
+      await expect(login(VICTIM, 'wrong', IP_A)).rejects.toMatchObject({ status: 401 });
+    }
+    password.verify.mockClear();
+
+    // Even the right password waits: the pair is in backoff, not the password.
+    await expect(login(VICTIM, RIGHT, IP_A)).rejects.toMatchObject({
+      status: 429,
+      retryAfterSeconds: 2,
+      response: { code: 'TOO_MANY_REQUESTS' },
+    });
+    expect(password.verify).not.toHaveBeenCalled();
+    expect(failuresOf(VICTIM, IP_A)).toBe(String(LOGIN_BACKOFF.threshold));
+
+    vi.advanceTimersByTime(2_001);
+    await expect(login(VICTIM, RIGHT, IP_A)).resolves.toHaveProperty('accessToken');
+  });
+
+  it('never blocks the right password from another IP, however much one IP failed', async () => {
+    for (let i = 0; i < 10; i++) {
+      // Varying case and spaces still lands on the attacker's own pair.
+      await login(i % 2 ? ` ${VICTIM.toUpperCase()} ` : VICTIM, 'wrong', IP_A).catch(() => {});
+      vi.advanceTimersByTime(11_000);
+    }
+    await expect(login(VICTIM, 'wrong', IP_A)).rejects.toMatchObject({ status: 401 });
+    await expect(login(VICTIM, 'wrong', IP_A)).rejects.toMatchObject({ status: 429 });
+
+    await expect(login(VICTIM, RIGHT, IP_B)).resolves.toHaveProperty('accessToken');
+    // Logging in from B did not clear A: the attacker is still waiting.
+    await expect(login(VICTIM, RIGHT, IP_A)).rejects.toMatchObject({ status: 429 });
+  });
+
+  it('clears only the pair that logged in', async () => {
+    await login(VICTIM, 'wrong', IP_A).catch(() => {});
+    await login(VICTIM, 'wrong', IP_B).catch(() => {});
+
+    await login(VICTIM, RIGHT, IP_A);
+
+    expect(failuresOf(VICTIM, IP_A)).toBeNull();
+    expect(failuresOf(VICTIM, IP_B)).toBe('1');
+  });
+
+  it('treats an unknown e-mail exactly like a wrong password (RN-02)', async () => {
+    const GHOST = 'ghost@nowhere.dev';
+    for (let i = 0; i < LOGIN_BACKOFF.threshold; i++) {
+      const known = await login(VICTIM, 'wrong', IP_A).catch((e: unknown) => e);
+      const unknown = await login(GHOST, 'wrong', IP_A).catch((e: unknown) => e);
+      expect(unknown).toMatchObject({ status: 401, message: (known as Error).message });
+    }
+
+    expect(await waitSecondsOf(GHOST, IP_A)).toBe(await waitSecondsOf(VICTIM, IP_A));
+    const known = await login(VICTIM, 'wrong', IP_A).catch((e: unknown) => e);
+    const unknown = await login(GHOST, 'wrong', IP_A).catch((e: unknown) => e);
+    expect(unknown).toMatchObject({ status: 429, retryAfterSeconds: 2 });
+    expect((unknown as Error).message).toBe((known as Error).message);
   });
 });
 

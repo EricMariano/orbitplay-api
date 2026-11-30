@@ -4,6 +4,7 @@ import cookieParser from 'cookie-parser';
 import type { Server } from 'node:net';
 import { AppModule } from '../../src/app.module';
 import type { Redis } from 'ioredis';
+import { LOGIN_BACKOFF_KEY_PREFIX } from '../../src/modules/auth/login-backoff';
 import { RedisIoAdapter } from '../../src/infra/redis/redis-io.adapter';
 import { THROTTLE_KEY_PREFIX } from '../../src/infra/redis/redis-throttler.storage';
 import { REDIS_CLIENT } from '../../src/infra/redis/redis.tokens';
@@ -77,16 +78,19 @@ export async function createE2EApp(options: E2EAppOptions = {}): Promise<INestAp
 /**
  * The per-IP limits live in Redis, shared by every app instance; every spec
  * calls from 127.0.0.1. Start each app with no hits counted, as the old
- * per-process store did, so one spec's logins don't throttle the next.
+ * per-process store did, so one spec's logins don't throttle the next. Same
+ * for the login backoff, whose failures are remembered for an hour.
  */
 async function clearRateLimits(app: INestApplication): Promise<void> {
   const redis = app.get<Redis>(REDIS_CLIENT);
-  let cursor = '0';
-  do {
-    const [next, keys] = await redis.scan(cursor, 'MATCH', `${THROTTLE_KEY_PREFIX}*`, 'COUNT', 500);
-    if (keys.length) await redis.del(...keys);
-    cursor = next;
-  } while (cursor !== '0');
+  for (const prefix of [THROTTLE_KEY_PREFIX, LOGIN_BACKOFF_KEY_PREFIX]) {
+    let cursor = '0';
+    do {
+      const [next, keys] = await redis.scan(cursor, 'MATCH', `${prefix}*`, 'COUNT', 500);
+      if (keys.length) await redis.del(...keys);
+      cursor = next;
+    } while (cursor !== '0');
+  }
 }
 
 /** Returns the app's TCP port — sockets need a real port. */

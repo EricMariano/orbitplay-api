@@ -33,6 +33,7 @@ import { ReportsModule } from './modules/reports/reports.module';
 import { TestModelsModule } from './modules/test-models/test-models.module';
 import { TestsModule } from './modules/tests/tests.module';
 import { HttpExceptionFilter } from './shared/filters/http-exception.filter';
+import { AppThrottlerGuard } from './shared/guards/app-throttler.guard';
 import { JwtAuthGuard } from './shared/guards/jwt-auth.guard';
 import { OrgScopeGuard } from './shared/guards/org-scope.guard';
 import { RolesGuard } from './shared/guards/roles.guard';
@@ -106,8 +107,11 @@ import { PlayerModule } from './modules/player/player.module';
     DashboardModule,
   ],
   providers: [
-    // Order matters: authenticate, THEN assert an org scope, THEN authorize.
+    // Order matters: authenticate, THEN rate-limit (needs request.user to count
+    // per user), THEN assert an org scope, THEN authorize — so a caller denied
+    // by scope/role still spends its budget.
     { provide: APP_GUARD, useClass: JwtAuthGuard },
+    { provide: APP_GUARD, useClass: AppThrottlerGuard },
     { provide: APP_GUARD, useClass: OrgScopeGuard },
     { provide: APP_GUARD, useClass: RolesGuard },
     // Single validation pipe (Zod) → drives both runtime validation and OpenAPI.
