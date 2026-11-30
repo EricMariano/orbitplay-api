@@ -13,6 +13,9 @@ export default defineConfig({
       reporter: ['text', 'html'],
       include: ['src/**/*.ts'],
       exclude: ['src/**/*.spec.ts', 'src/**/*.module.ts', 'src/main.ts', 'src/openapi.ts'],
+      // Floor just under today's unit coverage (45/41/32/47%): blocks drops, not merges.
+      // Raise it as specs land; the e2e suite covers most of the rest.
+      thresholds: { statements: 44, branches: 40, functions: 31, lines: 45 },
     },
   },
   plugins: [swc.vite()],
