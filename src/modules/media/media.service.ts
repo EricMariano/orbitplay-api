@@ -47,14 +47,17 @@ const PENDING_UPLOADS_PREFIX = 'recording-upload-pending:';
 const UPLOAD_PARTS_PREFIX = 'recording-upload-parts:';
 
 /**
- * Records the size signed for one part (asking again for a part replaces it,
- * as the storage replaces the part) and answers the upload's new total; past
- * the cap the previous size is put back and -1 comes back instead.
+ * Records the size signed for one part and answers the upload's new total;
+ * past the cap the previous size is put back and -1 comes back instead.
+ * Asking again for a part keeps the biggest size signed for it: an earlier
+ * URL stays usable until it expires, so a smaller retry frees nothing.
  * ARGV: partNumber, sizeBytes, max total, ttl (s).
  */
 const RESERVE_PART_SCRIPT = `
 local previous = redis.call('HGET', KEYS[1], ARGV[1])
-redis.call('HSET', KEYS[1], ARGV[1], ARGV[2])
+local size = tonumber(ARGV[2])
+if previous and tonumber(previous) > size then size = tonumber(previous) end
+redis.call('HSET', KEYS[1], ARGV[1], size)
 local total = 0
 for _, size in ipairs(redis.call('HVALS', KEYS[1])) do total = total + tonumber(size) end
 if total > tonumber(ARGV[3]) then

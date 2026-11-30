@@ -363,18 +363,35 @@ describe('Media (e2e)', () => {
     const part = (partNumber: number, sizeBytes = MAX_RECORDING_PART_BYTES) =>
       startUpload(sessionId, { sizeBytes, partNumber, uploadId });
 
-    for (let n = 2; n <= fullParts; n++) expect((await part(n)).status).toBe(201);
-    // Asking again for a part already counted replaces it, it doesn't add up.
-    expect((await part(fullParts)).status).toBe(201);
+    for (let n = 2; n < fullParts; n++) expect((await part(n)).status).toBe(201);
+    // One byte of room left once the last full part is one byte short.
+    expect((await part(fullParts, MAX_RECORDING_PART_BYTES - 1)).status).toBe(201);
+    // Asking again for a part already counted doesn't add up.
+    expect((await part(fullParts, MAX_RECORDING_PART_BYTES - 1)).status).toBe(201);
 
-    const over = await part(fullParts + 1, 1);
+    const over = await part(fullParts + 1, 2);
     expect(over.status).toBe(422);
     expect(over.body.fieldErrors).toHaveProperty('sizeBytes');
-
-    // One byte of room left; a refused part must not keep its size counted.
-    expect((await part(fullParts, MAX_RECORDING_PART_BYTES - 1)).status).toBe(201);
-    expect((await part(fullParts + 2, 2)).status).toBe(422);
+    // A refused part doesn't keep its size counted.
     expect((await part(fullParts + 1, 1)).status).toBe(201);
+    expect((await part(fullParts + 2, 1)).status).toBe(422);
+  });
+
+  // A URL already signed stays usable until it expires, so asking again for a
+  // part at a smaller size must not hand its bytes back to the cap.
+  it('keeps a part counted at the biggest size already signed for it', async () => {
+    const sessionId = await seedSession('recording', null);
+    const fullParts = MAX_RECORDING_BYTES / MAX_RECORDING_PART_BYTES;
+    const first = await startUpload(sessionId, { sizeBytes: MAX_RECORDING_PART_BYTES });
+    const uploadId = first.body.uploadId as string;
+    const part = (partNumber: number, sizeBytes: number) =>
+      startUpload(sessionId, { sizeBytes, partNumber, uploadId });
+    for (let n = 2; n <= fullParts; n++) {
+      expect((await part(n, MAX_RECORDING_PART_BYTES)).status).toBe(201);
+    }
+
+    for (let n = 1; n <= fullParts; n++) expect((await part(n, 1)).status).toBe(201);
+    expect((await part(fullParts + 1, 1)).status).toBe(422);
   });
 
   it('keeps a part counted at its earlier size when a bigger retry of it is refused', async () => {
