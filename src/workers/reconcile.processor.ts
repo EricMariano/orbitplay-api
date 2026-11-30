@@ -90,7 +90,7 @@ async function reconcileStuckBuilds(deps: WorkerDeps, cutoff: Date): Promise<voi
     async (rows) => {
       for (const { id } of rows) {
         const outcome = await ensureJobEnqueued(
-          deps.queue,
+          deps.buildQueue,
           JobName.BUILD_VALIDATE,
           buildValidateJobId(id),
           { buildId: id },

@@ -4,7 +4,7 @@ import { ConfigService } from '@nestjs/config';
 import { QUEUE_PORT } from '../../shared/ports/queue.port';
 import { BullMqQueueAdapter } from './bullmq-queue.adapter';
 import { redisConnectionOptions } from './connection';
-import { MAIN_QUEUE } from './queue.constants';
+import { BUILD_QUEUE, MAIN_QUEUE } from './queue.constants';
 
 /**
  * BullMQ wiring. The API enqueues jobs; the separate worker process
@@ -22,7 +22,7 @@ import { MAIN_QUEUE } from './queue.constants';
         connection: redisConnectionOptions(config.get<string>('redis.url')!),
       }),
     }),
-    BullModule.registerQueue({ name: MAIN_QUEUE }),
+    BullModule.registerQueue({ name: MAIN_QUEUE }, { name: BUILD_QUEUE }),
   ],
   providers: [{ provide: QUEUE_PORT, useClass: BullMqQueueAdapter }],
   exports: [BullModule, QUEUE_PORT],

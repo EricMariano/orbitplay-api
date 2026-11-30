@@ -8,11 +8,14 @@ import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { GAME_IDS, SEED_EMAILS, SEED_PASSWORD } from '../src/infra/database/seed';
 import { redisConnectionOptions } from '../src/infra/queue/connection';
-import { MAIN_QUEUE } from '../src/infra/queue/queue.constants';
+import { BUILD_QUEUE, MAIN_QUEUE } from '../src/infra/queue/queue.constants';
 import { REDIS_CLIENT } from '../src/infra/redis/redis.tokens';
+import { WEB_BUILD_FAILURES } from '../src/modules/builds/web-build';
+import { webBuildPrefix } from '../src/modules/tests/storage-key';
 import { closeWorkerDeps, createWorkerDeps } from '../src/workers/deps';
 import { handleJob } from '../src/workers/handle-job';
 import { createE2EApp } from './helpers/e2e-app';
+import { forgeDeclaredSize, streamingZip } from './helpers/sample-zip';
 import { TEST_DATABASE_URL } from './helpers/test-db';
 
 const RIVAL = {
@@ -94,8 +97,9 @@ async function waitForBuildId(
   app: INestApplication,
   token: string,
   testId: string,
+  timeoutMs = 10_000,
 ): Promise<string> {
-  const deadline = Date.now() + 10_000;
+  const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const res = await request(app.getHttpServer())
       .get(`/tests/${testId}/build`)
@@ -112,6 +116,7 @@ describe('Builds — M6 (e2e)', () => {
   let app: INestApplication;
   let sql: postgres.Sql;
   let worker: Worker;
+  let buildWorker: Worker;
   let workerDeps: Awaited<ReturnType<typeof createWorkerDeps>>;
   let studioToken: string;
   let playerToken: string;
@@ -157,7 +162,11 @@ describe('Builds — M6 (e2e)', () => {
     worker = new Worker(MAIN_QUEUE, (job) => handleJob(job, workerDeps), {
       connection: redisConnectionOptions(process.env.REDIS_URL ?? 'redis://localhost:6379'),
     });
+    buildWorker = new Worker(BUILD_QUEUE, (job) => handleJob(job, workerDeps), {
+      connection: redisConnectionOptions(process.env.REDIS_URL ?? 'redis://localhost:6379'),
+    });
     await worker.waitUntilReady();
+    await buildWorker.waitUntilReady();
 
     studioToken = await bearer(app, SEED_EMAILS.studio);
     playerToken = await bearer(app, SEED_EMAILS.player);
@@ -172,6 +181,7 @@ describe('Builds — M6 (e2e)', () => {
 
   afterAll(async () => {
     await worker.close();
+    await buildWorker.close();
     await closeWorkerDeps(workerDeps);
     await sql.end({ timeout: 5 });
     await app.close();
@@ -536,6 +546,35 @@ describe('Builds — M6 (e2e)', () => {
     expect(await redis.exists(`play-build:${buildId}`)).toBe(1);
     expect((await request(app.getHttpServer()).get(path)).status).toBe(404);
   });
+
+  // Declares 1 KB, inflates past the real 500 MB limit. The zip itself is
+  // ~0.5 MB; the worker must stop on the bytes it inflated, remove what it had
+  // already published and settle the build — not run out of memory.
+  it('fails a web zip bomb on the real unpacked size, leaving no published file', async () => {
+    const testId = await createDraftTest(app, studioToken);
+    const bomb = forgeDeclaredSize(
+      streamingZip([
+        { name: 'index.html', content: '<!doctype html>' },
+        { name: 'bomb.bin', zeros: 520 * 1024 * 1024 },
+      ]),
+      'bomb.bin',
+      1024,
+    );
+    await uploadAndConfirmBuild(app, studioToken, testId, 'web', '1.0.0', bomb);
+    // Slow on purpose: ClamAV unpacks the 520 MB itself before the worker does (~10 s alone).
+    const buildId = await waitForBuildId(app, studioToken, testId, 120_000);
+
+    const build = await request(app.getHttpServer())
+      .get(`/tests/${testId}/build`)
+      .set('Authorization', `Bearer ${studioToken}`);
+    expect(build.body.status).toBe('failed');
+    expect(build.body.failureReason).toBe(WEB_BUILD_FAILURES.WEB_BUILD_UNPACKED_TOO_LARGE);
+
+    const [row] = await sql`SELECT organization_id FROM builds WHERE id = ${buildId}`;
+    const prefix = webBuildPrefix(row.organization_id as string, testId, buildId);
+    expect(await workerDeps.storage.stat(`${prefix}index.html`)).toBeNull();
+    expect(await workerDeps.storage.stat(`${prefix}bomb.bin`)).toBeNull();
+  }, 150_000);
 
   it('fails a web build whose zip has no index.html', async () => {
     const testId = await createDraftTest(app, studioToken);

@@ -139,6 +139,13 @@ export const envSchema = z
     CHAT_MESSAGE_THROTTLE_LIMIT: z.coerce.number().int().positive(),
 
     /**
+     * How many `build.validate` jobs one worker process runs at once. Each one
+     * streams the build, unpacks web zips and waits on ClamAV, so memory and
+     * CPU grow with this number — keep it low.
+     */
+    BUILD_VALIDATE_CONCURRENCY: z.coerce.number().int().positive(),
+
+    /**
      * Dev-only: mark the build malware scan as skipped instead of failing it
      * (no scanner is integrated yet). Refused in production by `buildConfig`.
      */

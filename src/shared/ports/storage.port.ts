@@ -65,6 +65,14 @@ export interface StoragePort {
    * `createUploadUrl`, which never sees the actual bytes.
    */
   putObject(key: string, body: Buffer, contentType: string): Promise<void>;
+  /**
+   * Server-side upload of a stream of unknown length the worker produces on
+   * the fly (an unpacked web build file). Reads `body` only as fast as it
+   * stores it and holds at most one part in memory, so the producer gets
+   * backpressure. If `body` is destroyed before its end the upload is
+   * aborted — nothing is stored — and the promise rejects.
+   */
+  putObjectStream(key: string, body: Readable, contentType: string): Promise<void>;
   /** Server-side object existence check. */
   exists(key: string): Promise<boolean>;
   /** HEAD an object; `null` when the key is absent. */

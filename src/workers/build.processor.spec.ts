@@ -1,7 +1,9 @@
 import { Readable } from 'node:stream';
 import { strToU8, zipSync } from 'fflate';
 import { describe, expect, it } from 'vitest';
+import { corruptEntryData, forgeDeclaredSize, streamingZip } from '../../test/helpers/sample-zip';
 import { builds, buildValidationSteps, type BuildRow } from '../infra/database/schema/tests';
+import { WEB_BUILD_FAILURES } from '../modules/builds/web-build';
 import {
   buildBuildStorageKey,
   validatedBuildStorageKey,
@@ -69,6 +71,8 @@ function makeMemoryStorage(initial: Record<string, Buffer>) {
   const reads: string[] = [];
   const removed: string[] = [];
   const contentTypes = new Map<string, string>();
+  /** Every key a streamed upload was started for, finished or not. */
+  const uploads: string[] = [];
   const storage: Partial<StoragePort> = {
     stat: async (key) => {
       const body = objects.get(key);
@@ -98,8 +102,15 @@ function makeMemoryStorage(initial: Record<string, Buffer>) {
       objects.set(key, Buffer.from(body));
       contentTypes.set(key, contentType);
     },
+    // Like the adapter: a body destroyed before its end rejects and stores nothing.
+    putObjectStream: async (key, body, contentType) => {
+      uploads.push(key);
+      const bytes = await readAll(body);
+      objects.set(key, bytes);
+      contentTypes.set(key, contentType);
+    },
   };
-  return { storage, objects, copies, reads, removed, contentTypes };
+  return { storage, objects, copies, reads, removed, contentTypes, uploads };
 }
 
 async function readAll(stream: Readable): Promise<Buffer> {
@@ -374,6 +385,104 @@ describe('processBuildValidate', () => {
       await processBuildValidate(deps, BUILD_ID);
 
       expect([...objects.keys()].some((k) => k.startsWith(WEB_PREFIX))).toBe(false);
+    });
+
+    const webKeys = (objects: Map<string, Buffer>) =>
+      [...objects.keys()].filter((k) => k.startsWith(WEB_PREFIX));
+
+    it('unpacks a zip written with data descriptors (macOS "Compress", Java, archiver)', async () => {
+      const { deps, objects, buildUpdates } = makeDeps(CLEAN, {
+        row: webRow,
+        objects: {
+          [ZIP_UPLOAD_KEY]: streamingZip([
+            { name: 'jogo/index.html', content: '<html></html>' },
+            { name: 'jogo/data.bin', zeros: 2 * 1024 * 1024 },
+          ]),
+        },
+      });
+
+      await processBuildValidate(deps, BUILD_ID);
+
+      expect(buildUpdates.at(-1)).toMatchObject({ status: 'validated' });
+      expect(objects.get(`${WEB_PREFIX}index.html`)?.toString()).toBe('<html></html>');
+      expect(objects.get(`${WEB_PREFIX}data.bin`)?.length).toBe(2 * 1024 * 1024);
+    });
+
+    it('aborts a zip bomb on the real inflated bytes and leaves no partial object behind', async () => {
+      // Declares 1 KB, inflates to 16 MiB; the limit is lowered so the spec stays small.
+      const bomb = forgeDeclaredSize(
+        streamingZip([
+          { name: 'index.html', content: '<html></html>' },
+          { name: 'bomb.bin', zeros: 16 * 1024 * 1024 },
+        ]),
+        'bomb.bin',
+        1024,
+      );
+      const { deps, objects, uploads, buildUpdates, stepUpdates } = makeDeps(CLEAN, {
+        row: webRow,
+        objects: { [ZIP_UPLOAD_KEY]: bomb },
+      });
+
+      await expect(
+        processBuildValidate(deps, BUILD_ID, { webMaxUnpackedBytes: 256 * 1024 }),
+      ).resolves.toBeUndefined();
+
+      // The declared sizes passed the metadata step; the real bytes did not.
+      expect(stepUpdates).toContainEqual(
+        expect.objectContaining({ status: 'ready', message: expect.stringContaining('build web') }),
+      );
+      expect(uploads).toContain(`${WEB_PREFIX}index.html`);
+      expect(webKeys(objects)).toEqual([]);
+      expect(buildUpdates.at(-1)).toEqual({
+        status: 'failed',
+        failureReason: WEB_BUILD_FAILURES.WEB_BUILD_UNPACKED_TOO_LARGE,
+      });
+      expect(buildUpdates.some((u) => u.status === 'validated')).toBe(false);
+    });
+
+    it('fails a zip whose data is corrupt, removing the files already uploaded', async () => {
+      const corrupt = corruptEntryData(
+        zip({ 'index.html': '<html></html>', 'js/game.js': 'run();'.repeat(500) }),
+        'js/game.js',
+      );
+      const { deps, objects, uploads, buildUpdates } = makeDeps(CLEAN, {
+        row: webRow,
+        objects: { [ZIP_UPLOAD_KEY]: corrupt },
+      });
+
+      await expect(processBuildValidate(deps, BUILD_ID)).resolves.toBeUndefined();
+
+      expect(uploads).toContain(`${WEB_PREFIX}index.html`);
+      expect(webKeys(objects)).toEqual([]);
+      expect(buildUpdates.at(-1)).toEqual({
+        status: 'failed',
+        failureReason: WEB_BUILD_FAILURES.WEB_BUILD_ZIP_INVALID,
+      });
+    });
+
+    it('fails the build, without leaking the storage error, when an upload fails', async () => {
+      const { deps, objects, buildUpdates } = makeDeps(CLEAN, {
+        row: webRow,
+        objects: {
+          [ZIP_UPLOAD_KEY]: zip({ 'index.html': '<html></html>', 'js/game.js': 'run()' }),
+        },
+      });
+      const put = deps.storage.putObjectStream.bind(deps.storage);
+      deps.storage.putObjectStream = async (key, body, contentType) => {
+        if (key.endsWith('game.js')) {
+          body.destroy();
+          throw new Error('connect ECONNREFUSED 10.0.0.7:9000');
+        }
+        await put(key, body, contentType);
+      };
+
+      await expect(processBuildValidate(deps, BUILD_ID)).resolves.toBeUndefined();
+
+      expect(webKeys(objects)).toEqual([]);
+      expect(buildUpdates.at(-1)).toEqual({
+        status: 'failed',
+        failureReason: WEB_BUILD_FAILURES.WEB_BUILD_PUBLISH_FAILED,
+      });
     });
 
     it('leaves non-web zips alone', async () => {
