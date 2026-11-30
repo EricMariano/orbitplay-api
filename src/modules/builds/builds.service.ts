@@ -115,7 +115,12 @@ export class BuildsService {
       ? new Date(Date.now() + BUILD_DOWNLOAD_TTL_SECONDS * 1000).toISOString()
       : null;
     const downloadUrl = needsDownload
-      ? await this.storage.createDownloadUrl(build.storageKey, BUILD_DOWNLOAD_TTL_SECONDS)
+      ? // The studio chose the upload's Content-Type: always hand it out as a file.
+        await this.storage.createDownloadUrl(
+          build.storageKey,
+          BUILD_DOWNLOAD_TTL_SECONDS,
+          build.fileName,
+        )
       : null;
 
     return {

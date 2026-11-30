@@ -167,7 +167,11 @@ describe('BuildsService', () => {
       const result = await service.getDownloadUrl(USER_ID, OTHER_ORG, BUILD_ID, {});
 
       expect(result).toMatchObject({ needsDownload: true, downloadUrl: 'https://minio.local/get' });
-      expect(storage.createDownloadUrl).toHaveBeenCalledWith(makeBuild().storageKey, 900);
+      expect(storage.createDownloadUrl).toHaveBeenCalledWith(
+        makeBuild().storageKey,
+        900,
+        'game.zip',
+      );
     });
   });
   describe('playLinkForTest', () => {

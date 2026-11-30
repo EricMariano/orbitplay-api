@@ -63,19 +63,20 @@ async function uploadAndConfirmBuild(
   platform: string,
   version: string,
   bytes: Buffer = BUILD_BYTES,
+  contentType = 'application/zip',
 ): Promise<{ uploadUrl: string; storageKey: string }> {
   const uploadUrl = await request(app.getHttpServer())
     .post(`/tests/${testId}/build/upload-url`)
     .set('Authorization', `Bearer ${token}`)
     .send({
       fileName: 'game.zip',
-      contentType: 'application/zip',
+      contentType,
       sizeBytes: bytes.length,
       platform,
     });
   await fetch(uploadUrl.body.uploadUrl as string, {
     method: 'PUT',
-    headers: { 'Content-Type': 'application/zip' },
+    headers: { 'Content-Type': contentType },
     body: bytes,
   });
   const confirm = await request(app.getHttpServer())
@@ -324,6 +325,36 @@ describe('Builds — M6 (e2e)', () => {
       version: '2.3.1',
     });
   });
+  // B-03: the studio picks the upload's Content-Type, and the storage serves it
+  // back — a build declared as text/html would open as a page on the storage
+  // origin. A build download is always a file.
+  it('hands a build out as a file download, whatever type the studio declared', async () => {
+    const testId = await createDraftTest(app, studioToken);
+    await uploadAndConfirmBuild(
+      app,
+      studioToken,
+      testId,
+      'windows',
+      '4.0.0',
+      BUILD_BYTES,
+      'text/html',
+    );
+    const buildId = await waitForBuildId(app, studioToken, testId);
+    await sql`
+      INSERT INTO participations (id, test_id, user_id, status)
+      VALUES (${uuidv7()}, ${testId}, ${playerId}, 'ready')`;
+
+    const link = await request(app.getHttpServer())
+      .get(`/builds/${buildId}/download-url`)
+      .set('Authorization', `Bearer ${playerToken}`);
+    expect(link.status).toBe(200);
+    const file = await fetch(link.body.downloadUrl as string);
+    expect(file.status).toBe(200);
+    expect(file.headers.get('content-type')).toBe('application/octet-stream');
+    expect(file.headers.get('content-disposition')).toMatch(/^attachment; filename="game\.zip"/);
+    expect(Buffer.from(await file.arrayBuffer()).equals(BUILD_BYTES)).toBe(true);
+  });
+
   // A studio could upload a clean file, wait for `validated`, then re-PUT
   // other bytes through the upload URL (valid for 1h) — players downloaded
   // them under the validated badge. The worker now validates and serves a

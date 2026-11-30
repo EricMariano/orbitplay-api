@@ -63,8 +63,19 @@ export class MinioStorageAdapter implements StoragePort {
     return getSignedUrl(this.client, command, { expiresIn: expiresInSeconds });
   }
 
-  async createDownloadUrl(key: string, expiresInSeconds = 900): Promise<string> {
-    const command = new GetObjectCommand({ Bucket: this.bucket, Key: key });
+  async createDownloadUrl(
+    key: string,
+    expiresInSeconds = 900,
+    attachmentFileName?: string,
+  ): Promise<string> {
+    const command = new GetObjectCommand({
+      Bucket: this.bucket,
+      Key: key,
+      ...(attachmentFileName !== undefined && {
+        ResponseContentType: 'application/octet-stream',
+        ResponseContentDisposition: attachmentDisposition(attachmentFileName),
+      }),
+    });
     return getSignedUrl(this.client, command, { expiresIn: expiresInSeconds });
   }
 
@@ -209,4 +220,18 @@ export class MinioStorageAdapter implements StoragePort {
 function normalizeEtag(etag: string): string {
   const trimmed = etag.trim();
   return trimmed.startsWith('"') ? trimmed : `"${trimmed}"`;
+}
+
+/**
+ * `Content-Disposition: attachment` for an uploader-chosen file name (RFC 6266):
+ * a plain-ASCII `filename` every client understands, and the exact name in
+ * `filename*`. Nothing in it can break out of the header.
+ */
+export function attachmentDisposition(fileName: string): string {
+  const ascii = fileName.replace(/[^A-Za-z0-9._-]/g, '_') || 'download';
+  const exact = encodeURIComponent(fileName).replace(
+    /['()*]/g,
+    (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+  return `attachment; filename="${ascii}"; filename*=UTF-8''${exact}`;
 }

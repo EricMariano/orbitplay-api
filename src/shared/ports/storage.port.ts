@@ -28,8 +28,18 @@ export interface StoragePort {
     sizeBytes: number,
     expiresInSeconds?: number,
   ): Promise<string>;
-  /** Presigned URL a client can GET bytes from directly. */
-  createDownloadUrl(key: string, expiresInSeconds?: number): Promise<string>;
+  /**
+   * Presigned URL a client can GET bytes from directly. With
+   * `attachmentFileName`, the response always comes as a file download
+   * (`application/octet-stream`, `Content-Disposition: attachment`) under that
+   * name, whatever type the object was stored with — for uploads whose type
+   * the uploader chose (builds), so they never open as a page.
+   */
+  createDownloadUrl(
+    key: string,
+    expiresInSeconds?: number,
+    attachmentFileName?: string,
+  ): Promise<string>;
   /** Start a multipart upload; returns the storage `uploadId`. */
   createMultipartUpload(key: string, contentType: string): Promise<string>;
   /**
