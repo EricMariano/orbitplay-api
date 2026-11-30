@@ -5,10 +5,18 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import postgres from 'postgres';
 import request from 'supertest';
+import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { GAME_IDS, ORG_ID, SEED_EMAILS, SEED_PASSWORD, USER_IDS } from '../src/infra/database/seed';
 import { redisConnectionOptions } from '../src/infra/queue/connection';
 import { MAIN_QUEUE } from '../src/infra/queue/queue.constants';
+import {
+  MAX_RECORDING_BYTES,
+  MAX_RECORDING_PART_BYTES,
+  MAX_RECORDING_PARTS,
+  MAX_RECORDINGS_PER_SESSION,
+} from '../src/modules/media/dto/media.dto';
+import { buildRecordingStorageKey } from '../src/modules/media/storage-key';
 import { closeWorkerDeps, createWorkerDeps } from '../src/workers/deps';
 import { handleJob } from '../src/workers/handle-job';
 import { createE2EApp } from './helpers/e2e-app';
@@ -244,6 +252,238 @@ describe('Media (e2e)', () => {
       .set('Authorization', `Bearer ${playerToken}`)
       .send({ contentType: 'video/webm', sizeBytes: 16 });
     expect(missing.status).toBe(404);
+  });
+
+  /** A fresh session of the seeded player (own test, all consents granted). */
+  async function seedSession(
+    status: 'recording' | 'processing' | 'completed' | 'invalidated',
+    endedMinutesAgo: number | null,
+  ): Promise<string> {
+    const testId = uuidv7();
+    const participationId = uuidv7();
+    const sessionId = uuidv7();
+    await sql`
+      INSERT INTO tests (id, organization_id, game_id, model_key, status)
+      VALUES (${testId}, ${ORG_ID}, ${GAME_IDS.two}, 'free_exploration', 'published')`;
+    await sql`
+      INSERT INTO participations (id, test_id, user_id, status)
+      VALUES (${participationId}, ${testId}, ${USER_IDS.player}, 'playing')`;
+    await sql`
+      INSERT INTO session_consents (participation_id, screen_recording, audio, microphone, webcam, accepted_at)
+      VALUES (${participationId}, true, true, true, true, now())`;
+    const endedAt =
+      endedMinutesAgo === null ? null : new Date(Date.now() - endedMinutesAgo * 60_000);
+    await sql`
+      INSERT INTO sessions (id, participation_id, test_id, organization_id, status, ended_at)
+      VALUES (${sessionId}, ${participationId}, ${testId}, ${ORG_ID}, ${status}, ${endedAt})`;
+    return sessionId;
+  }
+
+  function startUpload(sessionId: string, body: Record<string, unknown> = {}) {
+    return request(app.getHttpServer())
+      .post(`/sessions/${sessionId}/recordings/upload-url`)
+      .set('Authorization', `Bearer ${playerToken}`)
+      .send({ contentType: 'video/webm', sizeBytes: 16, kind: 'screen_recording', ...body });
+  }
+
+  // M-03: the part URL binds the size it was asked for, so a player can't
+  // push more bytes into the bucket than the recording is allowed to hold.
+  it('lets a part URL write only the size it was requested for', async () => {
+    const sessionId = await seedSession('recording', null);
+    const first = await startUpload(sessionId, { sizeBytes: 1024, partNumber: 1 });
+    expect(first.status).toBe(201);
+    const exact = await fetch(first.body.uploadUrl as string, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'video/webm' },
+      body: Buffer.alloc(1024),
+    });
+    expect(exact.status).toBe(200);
+
+    const second = await startUpload(sessionId, {
+      sizeBytes: 1024,
+      partNumber: 2,
+      uploadId: first.body.uploadId,
+    });
+    expect(second.status).toBe(201);
+    const bigger = await fetch(second.body.uploadUrl as string, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'video/webm' },
+      body: Buffer.alloc(2048),
+    });
+    expect(bigger.status).toBe(403);
+  });
+
+  // Same calls as orbitplay-web's createRecordingUpload: start() opens the
+  // upload with partBytes and drops that URL; every part then asks for a URL
+  // with its exact size, the last one shorter; complete joins them.
+  it('accepts the web client flow with part URLs bound to each exact size', async () => {
+    const sessionId = await seedSession('recording', null);
+    const start = await startUpload(sessionId, { sizeBytes: 8 * 1024 * 1024, partNumber: 1 });
+    expect(start.status).toBe(201);
+    const { uploadId, storageKey } = start.body as { uploadId: string; storageKey: string };
+
+    const chunks = [Buffer.alloc(8 * 1024 * 1024 + 4321, 1), Buffer.alloc(1234, 2)];
+    const parts: { partNumber: number; etag: string }[] = [];
+    for (const [i, body] of chunks.entries()) {
+      const partNumber = i + 1;
+      const url = await startUpload(sessionId, { sizeBytes: body.length, partNumber, uploadId });
+      expect(url.status).toBe(201);
+      const put = await fetch(url.body.uploadUrl as string, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'video/webm' },
+        body,
+      });
+      expect(put.status).toBe(200);
+      parts.push({ partNumber, etag: put.headers.get('etag')! });
+    }
+
+    const complete = await request(app.getHttpServer())
+      .post(`/sessions/${sessionId}/recordings/complete`)
+      .set('Authorization', `Bearer ${playerToken}`)
+      .send({ storageKey, durationMs: 2000, uploadId, parts });
+    expect(complete.status).toBe(202);
+    const stored = await workerDeps.storage.stat(storageKey);
+    expect(stored?.sizeBytes).toBe(chunks[0].length + chunks[1].length);
+  });
+
+  it(`422s a part above ${MAX_RECORDING_PART_BYTES} bytes`, async () => {
+    const sessionId = await seedSession('recording', null);
+    const res = await startUpload(sessionId, { sizeBytes: MAX_RECORDING_PART_BYTES + 1 });
+    expect(res.status).toBe(422);
+    expect(res.body.code).toBe('VALIDATION_ERROR');
+    expect(res.body.fieldErrors).toHaveProperty('sizeBytes');
+  });
+
+  it(`422s the part that would take a recording past ${MAX_RECORDING_BYTES} bytes`, async () => {
+    const sessionId = await seedSession('recording', null);
+    const fullParts = MAX_RECORDING_BYTES / MAX_RECORDING_PART_BYTES;
+    const first = await startUpload(sessionId, { sizeBytes: MAX_RECORDING_PART_BYTES });
+    expect(first.status).toBe(201);
+    const uploadId = first.body.uploadId as string;
+    const part = (partNumber: number, sizeBytes = MAX_RECORDING_PART_BYTES) =>
+      startUpload(sessionId, { sizeBytes, partNumber, uploadId });
+
+    for (let n = 2; n < fullParts; n++) expect((await part(n)).status).toBe(201);
+    // One byte of room left once the last full part is one byte short.
+    expect((await part(fullParts, MAX_RECORDING_PART_BYTES - 1)).status).toBe(201);
+    // Asking again for a part already counted doesn't add up.
+    expect((await part(fullParts, MAX_RECORDING_PART_BYTES - 1)).status).toBe(201);
+
+    const over = await part(fullParts + 1, 2);
+    expect(over.status).toBe(422);
+    expect(over.body.fieldErrors).toHaveProperty('sizeBytes');
+    // A refused part doesn't keep its size counted.
+    expect((await part(fullParts + 1, 1)).status).toBe(201);
+    expect((await part(fullParts + 2, 1)).status).toBe(422);
+  });
+
+  // A URL already signed stays usable until it expires, so asking again for a
+  // part at a smaller size must not hand its bytes back to the cap.
+  it('keeps a part counted at the biggest size already signed for it', async () => {
+    const sessionId = await seedSession('recording', null);
+    const fullParts = MAX_RECORDING_BYTES / MAX_RECORDING_PART_BYTES;
+    const first = await startUpload(sessionId, { sizeBytes: MAX_RECORDING_PART_BYTES });
+    const uploadId = first.body.uploadId as string;
+    const part = (partNumber: number, sizeBytes: number) =>
+      startUpload(sessionId, { sizeBytes, partNumber, uploadId });
+    for (let n = 2; n <= fullParts; n++) {
+      expect((await part(n, MAX_RECORDING_PART_BYTES)).status).toBe(201);
+    }
+
+    for (let n = 1; n <= fullParts; n++) expect((await part(n, 1)).status).toBe(201);
+    expect((await part(fullParts + 1, 1)).status).toBe(422);
+  });
+
+  it('keeps a part counted at its earlier size when a bigger retry of it is refused', async () => {
+    const sessionId = await seedSession('recording', null);
+    const half = MAX_RECORDING_PART_BYTES / 2;
+    const first = await startUpload(sessionId, { sizeBytes: half, partNumber: 1 });
+    const uploadId = first.body.uploadId as string;
+    const part = (partNumber: number, sizeBytes: number) =>
+      startUpload(sessionId, { sizeBytes, partNumber, uploadId });
+    const lastFull = MAX_RECORDING_BYTES / MAX_RECORDING_PART_BYTES;
+    for (let n = 2; n <= lastFull; n++) {
+      expect((await part(n, MAX_RECORDING_PART_BYTES)).status).toBe(201);
+    }
+    expect((await part(lastFull + 1, half)).status).toBe(201); // exactly full
+
+    // Part 1 may already sit in the bucket at `half`: a refused bigger retry
+    // leaves it counted at that size, so there is still no room left.
+    expect((await part(1, MAX_RECORDING_PART_BYTES)).status).toBe(422);
+    expect((await part(lastFull + 2, 1)).status).toBe(422);
+  });
+
+  it(`422s a part number above ${MAX_RECORDING_PARTS}`, async () => {
+    const res = await startUpload(SESSION.sessionId, { partNumber: MAX_RECORDING_PARTS + 1 });
+    expect(res.status).toBe(422);
+    expect(res.body.code).toBe('VALIDATION_ERROR');
+  });
+
+  it(`409s a new upload once the session holds ${MAX_RECORDINGS_PER_SESSION} recordings`, async () => {
+    const sessionId = await seedSession('recording', null);
+    for (let i = 0; i < MAX_RECORDINGS_PER_SESSION; i += 1) {
+      const id = uuidv7();
+      await sql`
+        INSERT INTO session_recordings (id, session_id, kind, storage_key, status)
+        VALUES (${id}, ${sessionId}, 'screen',
+                ${buildRecordingStorageKey(ORG_ID, sessionId, 'screen', id)}, 'ready')`;
+    }
+
+    const res = await startUpload(sessionId);
+    expect(res.status).toBe(409);
+  });
+
+  it('409s new uploads for a session that ended long ago, but not right after finish', async () => {
+    const old = await seedSession('completed', 3 * 60);
+    expect((await startUpload(old)).status).toBe(409);
+
+    const justFinished = await seedSession('processing', 1);
+    expect((await startUpload(justFinished)).status).toBe(201);
+
+    // `session.validate` runs right after finish: a session validated a minute
+    // ago is still the normal "upload when the recorder stops" case.
+    const justValidated = await seedSession('completed', 1);
+    expect((await startUpload(justValidated)).status).toBe(201);
+  });
+
+  // The web uploads parts while it records: each part request renews the
+  // upload session, so a recording longer than one TTL (1 h) keeps going.
+  it('renews the upload session on every part request', async () => {
+    const sessionId = await seedSession('recording', null);
+    const first = await startUpload(sessionId, { sizeBytes: 8 * 1024 * 1024 });
+    expect(first.status).toBe(201);
+    const uploadId = first.body.uploadId as string;
+    const uploadKey = `recording-upload:${uploadId}`;
+    // As if almost an hour of parts had already gone by.
+    await workerDeps.redis.pexpire(uploadKey, 5_000);
+
+    const next = await startUpload(sessionId, {
+      sizeBytes: 8 * 1024 * 1024,
+      partNumber: 2,
+      uploadId,
+    });
+    expect(next.status).toBe(201);
+    expect(next.body.storageKey).toBe(first.body.storageKey);
+    expect(await workerDeps.redis.pttl(uploadKey)).toBeGreaterThan(50 * 60 * 1000);
+  });
+
+  it('keeps a single recording when the same upload is completed twice at once', async () => {
+    const sessionId = await seedSession('recording', null);
+    const storageKey = buildRecordingStorageKey(ORG_ID, sessionId, 'screen', uuidv7());
+    await workerDeps.storage.putObject(storageKey, WEBM_BYTES, 'video/webm');
+
+    const complete = () =>
+      request(app.getHttpServer())
+        .post(`/sessions/${sessionId}/recordings/complete`)
+        .set('Authorization', `Bearer ${playerToken}`)
+        .send({ storageKey, durationMs: 1000 });
+    const [a, b] = await Promise.all([complete(), complete()]);
+
+    expect(a.status).toBe(202);
+    expect(b.status).toBe(202);
+    expect(b.body.id).toBe(a.body.id);
+    const rows = await sql`SELECT id FROM session_recordings WHERE storage_key = ${storageKey}`;
+    expect(rows).toHaveLength(1);
   });
 
   it('refuses upload without consent and incomplete complete parts', async () => {

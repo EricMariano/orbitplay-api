@@ -8,13 +8,29 @@ import { ErrorCode, type ErrorCodeValue } from './error-envelope';
  * from the response payload.
  */
 export class AppException extends HttpException {
+  /** Seconds the client should wait; HttpExceptionFilter sends it as `Retry-After`. */
+  readonly retryAfterSeconds?: number;
+
   constructor(
     status: HttpStatus,
     code: ErrorCodeValue,
     message: string,
     fieldErrors?: Record<string, string>,
+    options: { retryAfterSeconds?: number } = {},
   ) {
     super({ code, message, fieldErrors }, status);
+    this.retryAfterSeconds = options.retryAfterSeconds;
+  }
+
+  /** 429 with a `Retry-After` header (whole seconds, at least 1). */
+  static tooManyRequests(message: string, retryAfterSeconds: number) {
+    return new AppException(
+      HttpStatus.TOO_MANY_REQUESTS,
+      ErrorCode.TOO_MANY_REQUESTS,
+      message,
+      undefined,
+      { retryAfterSeconds: Math.max(1, Math.ceil(retryAfterSeconds)) },
+    );
   }
 
   static notFound(message = 'Recurso não encontrado') {

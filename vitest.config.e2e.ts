@@ -30,6 +30,28 @@ export default defineConfig({
       // a window long enough that it can't quietly roll over mid-assertion.
       CHAT_MESSAGE_THROTTLE_LIMIT: '15',
       CHAT_MESSAGE_THROTTLE_TTL: '60',
+      // Global throttle (M-02): every spec calls from 127.0.0.1 and polls some
+      // routes (build status, …), so the general limits sit far above what a
+      // spec spends in a window. The ones global-ratelimit.e2e-spec.ts trips
+      // stay low: export (5) and refresh (50 — auth.e2e refreshes ~20 times).
+      API_THROTTLE_TTL: '60',
+      API_THROTTLE_LIMIT: '1000',
+      UPLOAD_URL_THROTTLE_TTL: '60',
+      UPLOAD_URL_THROTTLE_LIMIT: '200',
+      REPORT_EXPORT_THROTTLE_TTL: '60',
+      REPORT_EXPORT_THROTTLE_LIMIT: '5',
+      PLAY_THROTTLE_TTL: '60',
+      PLAY_THROTTLE_LIMIT: '1000',
+      AUTH_REFRESH_THROTTLE_TTL: '60',
+      AUTH_REFRESH_THROTTLE_LIMIT: '50',
+      HEALTH_THROTTLE_TTL: '60',
+      HEALTH_THROTTLE_LIMIT: '1000',
+      // Login backoff (M-06): same shape as production. Every app starts with
+      // no failures counted (createE2EApp clears them, like the throttle keys).
+      LOGIN_BACKOFF_THRESHOLD: '5',
+      LOGIN_BACKOFF_BASE_SECONDS: '2',
+      LOGIN_BACKOFF_MAX_SECONDS: '900',
+      LOGIN_BACKOFF_WINDOW_SECONDS: '3600',
     },
   },
   plugins: [swc.vite()],

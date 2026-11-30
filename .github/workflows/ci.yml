@@ -1,0 +1,88 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  quality:
+    name: Typecheck · Lint · Unit · Audit · Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Lint
+        run: pnpm lint
+
+      - name: Unit tests (coverage thresholds in vitest.config.ts)
+        run: pnpm test --coverage
+
+      - name: Audit production dependencies
+        run: pnpm audit --prod --audit-level=moderate
+
+      - name: Build
+        run: pnpm build
+
+  e2e:
+    name: E2E · OpenAPI in sync
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # Dev-only values from .env.example. ClamAV is skipped: its signature DB
+      # takes minutes to download, and the builds e2e needs the bypass anyway.
+      - name: Prepare .env
+        run: |
+          cp .env.example .env
+          sed -i 's/^BUILD_MALWARE_SCAN_BYPASS=.*/BUILD_MALWARE_SCAN_BYPASS=true/' .env
+
+      - name: Start Postgres, Redis, MinIO and Mailhog
+        run: |
+          docker compose -f docker/compose.yml up -d --wait postgres redis minio mailhog
+          docker compose -f docker/compose.yml run --rm minio-init
+
+      - name: E2E tests
+        run: pnpm test:e2e
+
+      - name: Fail if openapi.json is out of sync
+        run: |
+          pnpm openapi:generate
+          git diff --exit-code openapi.json

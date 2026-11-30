@@ -7,9 +7,11 @@ import {
   CopyObjectCommand,
   CreateMultipartUploadCommand,
   DeleteObjectCommand,
+  DeleteObjectsCommand,
   GetObjectCommand,
   HeadBucketCommand,
   HeadObjectCommand,
+  ListObjectsV2Command,
   PutObjectCommand,
   S3Client,
   UploadPartCommand,
@@ -61,8 +63,19 @@ export class MinioStorageAdapter implements StoragePort {
     return getSignedUrl(this.client, command, { expiresIn: expiresInSeconds });
   }
 
-  async createDownloadUrl(key: string, expiresInSeconds = 900): Promise<string> {
-    const command = new GetObjectCommand({ Bucket: this.bucket, Key: key });
+  async createDownloadUrl(
+    key: string,
+    expiresInSeconds = 900,
+    attachmentFileName?: string,
+  ): Promise<string> {
+    const command = new GetObjectCommand({
+      Bucket: this.bucket,
+      Key: key,
+      ...(attachmentFileName !== undefined && {
+        ResponseContentType: 'application/octet-stream',
+        ResponseContentDisposition: attachmentDisposition(attachmentFileName),
+      }),
+    });
     return getSignedUrl(this.client, command, { expiresIn: expiresInSeconds });
   }
 
@@ -84,6 +97,7 @@ export class MinioStorageAdapter implements StoragePort {
     key: string,
     uploadId: string,
     partNumber: number,
+    sizeBytes: number,
     expiresInSeconds = 900,
   ): Promise<string> {
     const command = new UploadPartCommand({
@@ -91,6 +105,7 @@ export class MinioStorageAdapter implements StoragePort {
       Key: key,
       UploadId: uploadId,
       PartNumber: partNumber,
+      ContentLength: sizeBytes,
     });
     return getSignedUrl(this.client, command, { expiresIn: expiresInSeconds });
   }
@@ -179,6 +194,24 @@ export class MinioStorageAdapter implements StoragePort {
     await this.client.send(new DeleteObjectCommand({ Bucket: this.bucket, Key: key }));
   }
 
+  async removePrefix(prefix: string): Promise<void> {
+    // An empty prefix would match the whole bucket.
+    if (!prefix) throw new Error('removePrefix requires a non-empty prefix');
+    let token: string | undefined;
+    do {
+      const page = await this.client.send(
+        new ListObjectsV2Command({ Bucket: this.bucket, Prefix: prefix, ContinuationToken: token }),
+      );
+      const keys = (page.Contents ?? []).flatMap((o) => (o.Key ? [{ Key: o.Key }] : []));
+      if (keys.length > 0) {
+        await this.client.send(
+          new DeleteObjectsCommand({ Bucket: this.bucket, Delete: { Objects: keys, Quiet: true } }),
+        );
+      }
+      token = page.IsTruncated ? page.NextContinuationToken : undefined;
+    } while (token);
+  }
+
   async healthCheck(): Promise<void> {
     await this.client.send(new HeadBucketCommand({ Bucket: this.bucket }));
   }
@@ -187,4 +220,18 @@ export class MinioStorageAdapter implements StoragePort {
 function normalizeEtag(etag: string): string {
   const trimmed = etag.trim();
   return trimmed.startsWith('"') ? trimmed : `"${trimmed}"`;
+}
+
+/**
+ * `Content-Disposition: attachment` for an uploader-chosen file name (RFC 6266):
+ * a plain-ASCII `filename` every client understands, and the exact name in
+ * `filename*`. Nothing in it can break out of the header.
+ */
+export function attachmentDisposition(fileName: string): string {
+  const ascii = fileName.replace(/[^A-Za-z0-9._-]/g, '_') || 'download';
+  const exact = encodeURIComponent(fileName).replace(
+    /['()*]/g,
+    (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+  return `attachment; filename="${ascii}"; filename*=UTF-8''${exact}`;
 }

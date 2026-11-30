@@ -36,6 +36,10 @@ export function buildConfig(env: Env) {
     nodeEnv: env.NODE_ENV,
     isProduction: env.NODE_ENV === 'production',
     port: env.PORT,
+    http: {
+      /** Express `trust proxy`: hops in front of the API, or false to ignore X-Forwarded-For. */
+      trustProxy: env.TRUST_PROXY,
+    },
     database: {
       url: env.DATABASE_URL,
     },
@@ -72,6 +76,24 @@ export function buildConfig(env: Env) {
       limit: env.AUTH_THROTTLE_LIMIT,
       availabilityTtl: env.AUTH_AVAILABILITY_THROTTLE_TTL,
       availabilityLimit: env.AUTH_AVAILABILITY_THROTTLE_LIMIT,
+    },
+    /** Global throttle and its stricter per-route tiers (ttl in seconds). */
+    rateLimit: {
+      global: { ttl: env.API_THROTTLE_TTL, limit: env.API_THROTTLE_LIMIT },
+      tiers: {
+        upload: { ttl: env.UPLOAD_URL_THROTTLE_TTL, limit: env.UPLOAD_URL_THROTTLE_LIMIT },
+        export: { ttl: env.REPORT_EXPORT_THROTTLE_TTL, limit: env.REPORT_EXPORT_THROTTLE_LIMIT },
+        play: { ttl: env.PLAY_THROTTLE_TTL, limit: env.PLAY_THROTTLE_LIMIT },
+        refresh: { ttl: env.AUTH_REFRESH_THROTTLE_TTL, limit: env.AUTH_REFRESH_THROTTLE_LIMIT },
+        health: { ttl: env.HEALTH_THROTTLE_TTL, limit: env.HEALTH_THROTTLE_LIMIT },
+      },
+    },
+    /** Progressive delay after failed logins, per (e-mail, IP) pair (seconds). */
+    loginBackoff: {
+      threshold: env.LOGIN_BACKOFF_THRESHOLD,
+      baseSeconds: env.LOGIN_BACKOFF_BASE_SECONDS,
+      maxSeconds: env.LOGIN_BACKOFF_MAX_SECONDS,
+      windowSeconds: env.LOGIN_BACKOFF_WINDOW_SECONDS,
     },
     auth: {
       passwordResetTtl: env.PASSWORD_RESET_TTL,

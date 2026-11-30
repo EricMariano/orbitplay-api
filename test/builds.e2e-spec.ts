@@ -1,5 +1,7 @@
 import type { INestApplication } from '@nestjs/common';
 import { Worker } from 'bullmq';
+import { strToU8, zipSync } from 'fflate';
+import type { Redis } from 'ioredis';
 import postgres from 'postgres';
 import request from 'supertest';
 import { v7 as uuidv7 } from 'uuid';
@@ -7,6 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { GAME_IDS, SEED_EMAILS, SEED_PASSWORD } from '../src/infra/database/seed';
 import { redisConnectionOptions } from '../src/infra/queue/connection';
 import { MAIN_QUEUE } from '../src/infra/queue/queue.constants';
+import { REDIS_CLIENT } from '../src/infra/redis/redis.tokens';
 import { closeWorkerDeps, createWorkerDeps } from '../src/workers/deps';
 import { handleJob } from '../src/workers/handle-job';
 import { createE2EApp } from './helpers/e2e-app';
@@ -17,6 +20,15 @@ const RIVAL = {
   orgId: '01996000-0000-7000-8000-0000000000f1',
   membershipId: '01996000-0000-7000-8000-0000000000e9',
   email: 'rival-builds@rival.dev',
+};
+
+// A player whose (personal) org is not the studio's — the seed player shares
+// the studio's org (DECISIONS.md §1.1), so it can't show a cross-org leak.
+const OUTSIDER = {
+  userId: '01996000-0000-7000-8000-0000000000e2',
+  orgId: '01996000-0000-7000-8000-0000000000f2',
+  membershipId: '01996000-0000-7000-8000-0000000000ea',
+  email: 'outsider-builds@player.dev',
 };
 
 // Starts with the zip signature — the build worker sniffs magic bytes against
@@ -50,26 +62,32 @@ async function uploadAndConfirmBuild(
   testId: string,
   platform: string,
   version: string,
-): Promise<void> {
+  bytes: Buffer = BUILD_BYTES,
+  contentType = 'application/zip',
+): Promise<{ uploadUrl: string; storageKey: string }> {
   const uploadUrl = await request(app.getHttpServer())
     .post(`/tests/${testId}/build/upload-url`)
     .set('Authorization', `Bearer ${token}`)
     .send({
       fileName: 'game.zip',
-      contentType: 'application/zip',
-      sizeBytes: BUILD_BYTES.length,
+      contentType,
+      sizeBytes: bytes.length,
       platform,
     });
   await fetch(uploadUrl.body.uploadUrl as string, {
     method: 'PUT',
-    headers: { 'Content-Type': 'application/zip' },
-    body: BUILD_BYTES,
+    headers: { 'Content-Type': contentType },
+    body: bytes,
   });
   const confirm = await request(app.getHttpServer())
     .post(`/tests/${testId}/build`)
     .set('Authorization', `Bearer ${token}`)
     .send({ storageKey: uploadUrl.body.storageKey, platform, version });
   expect(confirm.status).toBe(202);
+  return {
+    uploadUrl: uploadUrl.body.uploadUrl as string,
+    storageKey: uploadUrl.body.storageKey as string,
+  };
 }
 
 async function waitForBuildId(
@@ -99,6 +117,7 @@ describe('Builds — M6 (e2e)', () => {
   let playerToken: string;
   let playerId: string;
   let rivalToken: string;
+  let outsiderToken: string;
 
   beforeAll(async () => {
     app = await createE2EApp();
@@ -119,6 +138,21 @@ describe('Builds — M6 (e2e)', () => {
               (SELECT id FROM roles WHERE key = 'owner'))
       ON CONFLICT DO NOTHING`;
 
+    await sql`
+      INSERT INTO users (id, email, password_hash, display_name)
+      SELECT ${OUTSIDER.userId}, ${OUTSIDER.email}, password_hash, 'Outsider Player'
+      FROM users WHERE email = ${SEED_EMAILS.studio}
+      ON CONFLICT DO NOTHING`;
+    await sql`
+      INSERT INTO organizations (id, name, slug, owner_user_id)
+      VALUES (${OUTSIDER.orgId}, 'Conta de Outsider', 'outsider-builds-player', ${OUTSIDER.userId})
+      ON CONFLICT DO NOTHING`;
+    await sql`
+      INSERT INTO memberships (id, organization_id, user_id, role_id)
+      VALUES (${OUTSIDER.membershipId}, ${OUTSIDER.orgId}, ${OUTSIDER.userId},
+              (SELECT id FROM roles WHERE key = 'player'))
+      ON CONFLICT DO NOTHING`;
+
     workerDeps = await createWorkerDeps();
     worker = new Worker(MAIN_QUEUE, (job) => handleJob(job, workerDeps), {
       connection: redisConnectionOptions(process.env.REDIS_URL ?? 'redis://localhost:6379'),
@@ -128,6 +162,7 @@ describe('Builds — M6 (e2e)', () => {
     studioToken = await bearer(app, SEED_EMAILS.studio);
     playerToken = await bearer(app, SEED_EMAILS.player);
     rivalToken = await bearer(app, RIVAL.email);
+    outsiderToken = await bearer(app, OUTSIDER.email);
 
     const me = await request(app.getHttpServer())
       .get('/auth/me')
@@ -176,7 +211,9 @@ describe('Builds — M6 (e2e)', () => {
     expect(notFound.status).toBe(404);
   });
 
-  it('checks compatibility for any authenticated role, cross-org, without erroring on mismatch', async () => {
+  // B-07: existence, platform and readiness are for the build's org and its
+  // testers; anyone else gets the very same 404 as for a build that doesn't exist.
+  it('checks compatibility for the build org and its testers, 404 for anyone else', async () => {
     const testId = await createDraftTest(app, studioToken);
     await uploadAndConfirmBuild(app, studioToken, testId, 'windows', '1.0.0');
     const buildId = await waitForBuildId(app, studioToken, testId);
@@ -192,10 +229,28 @@ describe('Builds — M6 (e2e)', () => {
       supportedPlatforms: ['windows'],
     });
 
+    const missing = await request(app.getHttpServer())
+      .get(`/builds/${uuidv7()}/compatibility`)
+      .query({ platform: 'macos' })
+      .set('Authorization', `Bearer ${rivalToken}`);
+    for (const token of [rivalToken, outsiderToken]) {
+      const stranger = await request(app.getHttpServer())
+        .get(`/builds/${buildId}/compatibility`)
+        .query({ platform: 'macos' })
+        .set('Authorization', `Bearer ${token}`);
+      expect(stranger.status).toBe(404);
+      expect(stranger.body.code).toBe(missing.body.code);
+      expect(stranger.body.message).toBe(missing.body.message);
+    }
+
+    // A tester from another org (the player tutorial) gets the real answer.
+    await sql`
+      INSERT INTO participations (id, test_id, user_id, status)
+      VALUES (${uuidv7()}, ${testId}, ${OUTSIDER.userId}, 'tutorial')`;
     const mismatched = await request(app.getHttpServer())
       .get(`/builds/${buildId}/compatibility`)
       .query({ platform: 'macos' })
-      .set('Authorization', `Bearer ${rivalToken}`);
+      .set('Authorization', `Bearer ${outsiderToken}`);
     expect(mismatched.status).toBe(200);
     expect(mismatched.body.compatible).toBe(false);
     expect(mismatched.body.reasons.length).toBeGreaterThan(0);
@@ -242,7 +297,7 @@ describe('Builds — M6 (e2e)', () => {
     const noParticipation = await request(app.getHttpServer())
       .get(`/builds/${buildId}/download-url`)
       .set('Authorization', `Bearer ${playerToken}`);
-    expect(noParticipation.status).toBe(403);
+    expect(noParticipation.status).toBe(404); // B-07: same as a build that doesn't exist
 
     const participationId = uuidv7();
     await sql`
@@ -269,5 +324,229 @@ describe('Builds — M6 (e2e)', () => {
       expiresAt: null,
       version: '2.3.1',
     });
+  });
+  // B-03: the studio picks the upload's Content-Type, and the storage serves it
+  // back — a build declared as text/html would open as a page on the storage
+  // origin. A build download is always a file.
+  it('hands a build out as a file download, whatever type the studio declared', async () => {
+    const testId = await createDraftTest(app, studioToken);
+    await uploadAndConfirmBuild(
+      app,
+      studioToken,
+      testId,
+      'windows',
+      '4.0.0',
+      BUILD_BYTES,
+      'text/html',
+    );
+    const buildId = await waitForBuildId(app, studioToken, testId);
+    await sql`
+      INSERT INTO participations (id, test_id, user_id, status)
+      VALUES (${uuidv7()}, ${testId}, ${playerId}, 'ready')`;
+
+    const link = await request(app.getHttpServer())
+      .get(`/builds/${buildId}/download-url`)
+      .set('Authorization', `Bearer ${playerToken}`);
+    expect(link.status).toBe(200);
+    const file = await fetch(link.body.downloadUrl as string);
+    expect(file.status).toBe(200);
+    expect(file.headers.get('content-type')).toBe('application/octet-stream');
+    expect(file.headers.get('content-disposition')).toMatch(/^attachment; filename="game\.zip"/);
+    expect(Buffer.from(await file.arrayBuffer()).equals(BUILD_BYTES)).toBe(true);
+  });
+
+  // A studio could upload a clean file, wait for `validated`, then re-PUT
+  // other bytes through the upload URL (valid for 1h) — players downloaded
+  // them under the validated badge. The worker now validates and serves a
+  // server-side copy no presigned URL was ever issued for.
+  it('serves the validated copy: a re-PUT through the still-live upload URL never reaches players', async () => {
+    const testId = await createDraftTest(app, studioToken);
+    const upload = await uploadAndConfirmBuild(app, studioToken, testId, 'windows', '3.0.0');
+    const buildId = await waitForBuildId(app, studioToken, testId);
+
+    const [row] = await sql`SELECT status, storage_key FROM builds WHERE id = ${buildId}`;
+    expect(row.status).toBe('validated');
+    const validatedKey = upload.storageKey.replace(/\/([^/]+)$/, '/validated/$1');
+    expect(row.storage_key).toBe(validatedKey);
+    // The upload itself goes right after the approving write.
+    const deadline = Date.now() + 5_000;
+    while ((await workerDeps.storage.stat(upload.storageKey)) && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    expect(await workerDeps.storage.stat(upload.storageKey)).toBeNull();
+
+    // Same length on purpose: the presigned PUT signs Content-Length.
+    const swapped = Buffer.alloc(BUILD_BYTES.length, 0x41);
+    const put = await fetch(upload.uploadUrl, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/zip' },
+      body: swapped,
+    });
+    expect(put.ok).toBe(true);
+
+    await sql`
+      INSERT INTO participations (id, test_id, user_id, status)
+      VALUES (${uuidv7()}, ${testId}, ${playerId}, 'ready')`;
+    const download = await request(app.getHttpServer())
+      .get(`/builds/${buildId}/download-url`)
+      .set('Authorization', `Bearer ${playerToken}`);
+    expect(download.status).toBe(200);
+
+    const served = Buffer.from(
+      await (await fetch(download.body.downloadUrl as string)).arrayBuffer(),
+    );
+    expect(served.equals(BUILD_BYTES)).toBe(true);
+  });
+
+  // `/compatibility` answers the build's org and its testers (the player
+  // tutorial) and `failureReason` can carry the malware signature found.
+  it('never shows another org why a build failed — compatibility and download-url', async () => {
+    const testId = await createDraftTest(app, studioToken);
+    const buildId = uuidv7();
+    const threat = 'Ameaça detectada: Win.Test.EICAR_HDB-1';
+    await sql`
+      INSERT INTO builds (id, organization_id, test_id, file_name, storage_key, status,
+                          failure_reason, platform)
+      SELECT ${buildId}, organization_id, id, 'game.zip', 'fake/storage/key.zip', 'failed',
+             ${threat}, 'windows'
+      FROM tests WHERE id = ${testId}`;
+
+    const asOwner = await request(app.getHttpServer())
+      .get(`/builds/${buildId}/compatibility`)
+      .query({ platform: 'windows' })
+      .set('Authorization', `Bearer ${studioToken}`);
+    expect(asOwner.status).toBe(200);
+    expect(asOwner.body.reasons).toContain(threat);
+
+    for (const token of [rivalToken, outsiderToken]) {
+      const stranger = await request(app.getHttpServer())
+        .get(`/builds/${buildId}/compatibility`)
+        .query({ platform: 'windows' })
+        .set('Authorization', `Bearer ${token}`);
+      expect(stranger.status).toBe(404);
+      expect(JSON.stringify(stranger.body)).not.toContain('EICAR');
+    }
+
+    await sql`
+      INSERT INTO participations (id, test_id, user_id, status)
+      VALUES (${uuidv7()}, ${testId}, ${OUTSIDER.userId}, 'ready')`;
+    const crossOrgTester = await request(app.getHttpServer())
+      .get(`/builds/${buildId}/compatibility`)
+      .query({ platform: 'windows' })
+      .set('Authorization', `Bearer ${outsiderToken}`);
+    expect(crossOrgTester.status).toBe(200);
+    expect(crossOrgTester.body).toEqual({
+      compatible: false,
+      reasons: ['Build indisponível no momento'],
+      supportedPlatforms: ['windows'],
+    });
+    const outsiderDownload = await request(app.getHttpServer())
+      .get(`/builds/${buildId}/download-url`)
+      .set('Authorization', `Bearer ${outsiderToken}`);
+    expect(outsiderDownload.status).toBe(409);
+    expect(JSON.stringify(outsiderDownload.body)).not.toContain('EICAR');
+
+    await sql`
+      INSERT INTO participations (id, test_id, user_id, status)
+      VALUES (${uuidv7()}, ${testId}, ${playerId}, 'ready')`;
+    const sameOrgDownload = await request(app.getHttpServer())
+      .get(`/builds/${buildId}/download-url`)
+      .set('Authorization', `Bearer ${playerToken}`);
+    expect(sameOrgDownload.status).toBe(409);
+    expect(sameOrgDownload.body.message).toBe(threat);
+  });
+
+  it('runs a validated web build in the browser: gameplay hands out a signed play link', async () => {
+    const testId = await createDraftTest(app, studioToken);
+    const webZip = Buffer.from(
+      zipSync({
+        'jogo/index.html': strToU8('<!doctype html><script src="js/game.js"></script>'),
+        'jogo/js/game.js': strToU8('console.log("oi")'),
+      }),
+    );
+    await uploadAndConfirmBuild(app, studioToken, testId, 'web', '1.0.0', webZip);
+    const buildId = await waitForBuildId(app, studioToken, testId);
+    const build = await request(app.getHttpServer())
+      .get(`/builds/${buildId}`)
+      .set('Authorization', `Bearer ${studioToken}`);
+    expect(build.body.status).toBe('validated');
+
+    const participationId = uuidv7();
+    const sessionId = uuidv7();
+    await sql`
+      INSERT INTO participations (id, test_id, user_id, status)
+      VALUES (${participationId}, ${testId}, ${playerId}, 'ready')`;
+    await sql`
+      INSERT INTO sessions (id, participation_id, test_id, organization_id, status)
+      SELECT ${sessionId}, ${participationId}, id, organization_id, 'recording'
+      FROM tests WHERE id = ${testId}`;
+
+    const gameplay = await request(app.getHttpServer())
+      .get(`/sessions/${sessionId}/gameplay`)
+      .set('Authorization', `Bearer ${playerToken}`);
+    expect(gameplay.status).toBe(200);
+    const path = gameplay.body.play?.path as string;
+    expect(path).toMatch(new RegExp(`^/builds/${buildId}/play/[^/]+/index\\.html$`));
+
+    // No bearer: the iframe can't send one — the token in the path is the gate.
+    const page = await request(app.getHttpServer()).get(path);
+    expect(page.status).toBe(200);
+    expect(page.headers['content-type']).toBe('text/html; charset=utf-8');
+    expect(page.text).toContain('js/game.js');
+    expect(page.headers['content-security-policy']).toMatch(/^sandbox allow-scripts/);
+    expect(page.headers['content-security-policy']).toContain('frame-ancestors');
+    expect(page.headers['cross-origin-resource-policy']).toBe('cross-origin');
+    expect(page.headers['x-frame-options']).toBeUndefined();
+
+    const asset = await request(app.getHttpServer()).get(path.replace('index.html', 'js/game.js'));
+    expect(asset.status).toBe(200);
+    expect(asset.text).toBe('console.log("oi")');
+
+    // M-07: the first file cached where this build's files live, for a minute.
+    const redis = app.get<Redis>(REDIS_CLIENT);
+    const cached = await redis.ttl(`play-build:${buildId}`);
+    expect(cached).toBeGreaterThan(0);
+    expect(cached).toBeLessThanOrEqual(60);
+
+    const base = path.replace(/\/index\.html$/, '');
+    const forged = base.replace(/\.[^./]+$/, '.forged');
+    for (const url of [
+      `${forged}/index.html`,
+      `${base}/missing.js`,
+      `${base}/..%2F..%2Fvalidated%2Fgame.zip`,
+      `/builds/${uuidv7()}${base.slice(base.indexOf('/play/'))}/index.html`,
+    ]) {
+      const res = await request(app.getHttpServer()).get(url);
+      expect(res.status, url).toBe(404);
+    }
+
+    // Once the session is over there is nothing left to play.
+    await sql`UPDATE sessions SET status = 'completed' WHERE id = ${sessionId}`;
+    const over = await request(app.getHttpServer())
+      .get(`/sessions/${sessionId}/gameplay`)
+      .set('Authorization', `Bearer ${playerToken}`);
+    expect(over.body.play).toBeNull();
+
+    // Removing the build deletes its files: the link is dead at once, even
+    // while the play route still has the build's lookup cached.
+    const removed = await request(app.getHttpServer())
+      .delete(`/tests/${testId}/build`)
+      .set('Authorization', `Bearer ${studioToken}`);
+    expect(removed.status).toBe(204);
+    expect(await redis.exists(`play-build:${buildId}`)).toBe(1);
+    expect((await request(app.getHttpServer()).get(path)).status).toBe(404);
+  });
+
+  it('fails a web build whose zip has no index.html', async () => {
+    const testId = await createDraftTest(app, studioToken);
+    const zip = Buffer.from(zipSync({ 'game.exe': strToU8('MZ') }));
+    await uploadAndConfirmBuild(app, studioToken, testId, 'web', '1.0.0', zip);
+    await waitForBuildId(app, studioToken, testId);
+
+    const build = await request(app.getHttpServer())
+      .get(`/tests/${testId}/build`)
+      .set('Authorization', `Bearer ${studioToken}`);
+    expect(build.body.status).toBe('failed');
+    expect(build.body.failureReason).toContain('index.html');
   });
 });

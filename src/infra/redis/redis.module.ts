@@ -4,6 +4,7 @@ import { Redis } from 'ioredis';
 import { redisFailFastOptions } from '../queue/connection';
 import { DashboardKpiCache } from './dashboard-kpi-cache';
 import { attachRedisErrorLogging } from './redis-error-logging';
+import { RedisThrottlerStorage } from './redis-throttler.storage';
 import { REDIS_CLIENT } from './redis.tokens';
 
 // Token lives in its own file so providers declared here (DashboardKpiCache)
@@ -36,8 +37,13 @@ export { REDIS_CLIENT };
       },
     },
     DashboardKpiCache,
+    {
+      provide: RedisThrottlerStorage,
+      inject: [REDIS_CLIENT],
+      useFactory: (redis: Redis) => new RedisThrottlerStorage(redis),
+    },
   ],
-  exports: [REDIS_CLIENT, DashboardKpiCache],
+  exports: [REDIS_CLIENT, DashboardKpiCache, RedisThrottlerStorage],
 })
 export class RedisModule implements OnModuleDestroy {
   constructor(@Inject(REDIS_CLIENT) private readonly redis: Redis) {}

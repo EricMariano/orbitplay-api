@@ -50,3 +50,36 @@ describe('Rate limiting (e2e)', () => {
     expect(last.body.requestId).toBeTypeOf('string');
   });
 });
+
+/**
+ * M-01: two API replicas behind a load balancer must share the per-IP limit.
+ * A password spray (one IP, a new e-mail each time, so the per-e-mail limit
+ * never fires) alternating between them is refused once the IP spent its
+ * AUTH_THROTTLE_LIMIT (20/60s in vitest.config.e2e.ts) — not 2× that.
+ */
+describe('Rate limiting across replicas (e2e)', () => {
+  let replicaA: INestApplication;
+  let replicaB: INestApplication;
+
+  beforeAll(async () => {
+    replicaA = await createE2EApp();
+    replicaB = await createE2EApp();
+  });
+
+  afterAll(async () => {
+    await Promise.all([replicaA.close(), replicaB.close()]);
+  });
+
+  it('refuses the 21st login from one IP even when it lands on the other replica', async () => {
+    const statuses: number[] = [];
+    for (let i = 0; i < 30; i++) {
+      const replica = i % 2 === 0 ? replicaA : replicaB;
+      const res = await request(replica.getHttpServer())
+        .post('/auth/login')
+        .send({ email: `spray-${i}@nowhere.dev`, password: 'definitely-wrong' });
+      statuses.push(res.status);
+    }
+    expect(statuses.slice(0, 20).every((s) => s === 401)).toBe(true);
+    expect(statuses[20]).toBe(429);
+  });
+});

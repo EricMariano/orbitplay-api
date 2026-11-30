@@ -3,10 +3,11 @@ import { ConfigModule, ConfigService } from '@nestjs/config';
 import { APP_FILTER, APP_GUARD, APP_INTERCEPTOR, APP_PIPE } from '@nestjs/core';
 import { LoggerModule } from 'nestjs-pino';
 import { ZodValidationPipe } from 'nestjs-zod';
-import { v7 as uuidv7 } from 'uuid';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { loadConfiguration } from './config/configuration';
 import { validateEnv } from './config/env.schema';
+import { LOG_REDACT_PATHS, serializeRequest } from './config/log-redaction';
+import { resolveRequestId } from './config/request-id';
 import { DatabaseModule } from './infra/database/database.module';
 import { FakesModule } from './infra/fakes/fakes.module';
 import { MailModule } from './infra/mail/mail.module';
@@ -32,11 +33,11 @@ import { ReportsModule } from './modules/reports/reports.module';
 import { TestModelsModule } from './modules/test-models/test-models.module';
 import { TestsModule } from './modules/tests/tests.module';
 import { HttpExceptionFilter } from './shared/filters/http-exception.filter';
+import { AppThrottlerGuard } from './shared/guards/app-throttler.guard';
 import { JwtAuthGuard } from './shared/guards/jwt-auth.guard';
 import { OrgScopeGuard } from './shared/guards/org-scope.guard';
 import { RolesGuard } from './shared/guards/roles.guard';
 import { IdempotencyInterceptor } from './shared/interceptors/idempotency.interceptor';
-import { resolveRequestId } from './shared/util/request-id';
 import { PlayerModule } from './modules/player/player.module';
 
 @Module({
@@ -59,16 +60,16 @@ import { PlayerModule } from './modules/player/player.module';
                 ? 'info'
                 : 'debug',
           // Propagate/gen a requestId, echo it back, and surface it as req.id so
-          // it lands in the error envelope and every log line. A client-sent id is
-          // only reused when it is well-formed (see resolveRequestId).
+          // it lands in the error envelope, every log line and audit_log. A
+          // client-sent id is only adopted when well-formed (resolveRequestId).
           genReqId: (req: IncomingMessage, res: ServerResponse) => {
-            const id = resolveRequestId(req.headers['x-request-id'], uuidv7);
+            const id = resolveRequestId(req.headers['x-request-id']);
             res.setHeader('x-request-id', id);
             return id;
           },
-          // The response's Set-Cookie carries the raw refresh token (login,
-          // signup, refresh) — as sensitive as the request's Cookie header.
-          redact: ['req.headers.authorization', 'req.headers.cookie', 'res.headers["set-cookie"]'],
+          // Credential headers and the play token in the URL (see log-redaction).
+          redact: LOG_REDACT_PATHS,
+          serializers: { req: serializeRequest },
           transport: config.get<boolean>('isProduction')
             ? undefined
             : { target: 'pino-pretty', options: { singleLine: true } },
@@ -106,8 +107,11 @@ import { PlayerModule } from './modules/player/player.module';
     DashboardModule,
   ],
   providers: [
-    // Order matters: authenticate, THEN assert an org scope, THEN authorize.
+    // Order matters: authenticate, THEN rate-limit (needs request.user to count
+    // per user), THEN assert an org scope, THEN authorize — so a caller denied
+    // by scope/role still spends its budget.
     { provide: APP_GUARD, useClass: JwtAuthGuard },
+    { provide: APP_GUARD, useClass: AppThrottlerGuard },
     { provide: APP_GUARD, useClass: OrgScopeGuard },
     { provide: APP_GUARD, useClass: RolesGuard },
     // Single validation pipe (Zod) → drives both runtime validation and OpenAPI.
