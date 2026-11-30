@@ -3,7 +3,10 @@ import { Test } from '@nestjs/testing';
 import cookieParser from 'cookie-parser';
 import type { Server } from 'node:net';
 import { AppModule } from '../../src/app.module';
+import type { Redis } from 'ioredis';
 import { RedisIoAdapter } from '../../src/infra/redis/redis-io.adapter';
+import { THROTTLE_KEY_PREFIX } from '../../src/infra/redis/redis-throttler.storage';
+import { REDIS_CLIENT } from '../../src/infra/redis/redis.tokens';
 import {
   NOTIFICATION_PORT,
   type EmailMessage,
@@ -52,6 +55,7 @@ export async function createE2EApp(options: E2EAppOptions = {}): Promise<INestAp
   }
   const moduleRef = await builder.compile();
   const app = moduleRef.createNestApplication({ logger: false });
+  await clearRateLimits(app);
   app.use(cookieParser());
 
   if (options.realtime) {
@@ -68,6 +72,21 @@ export async function createE2EApp(options: E2EAppOptions = {}): Promise<INestAp
   // supertest reuses an already-listening server as is.
   await app.listen(0, '127.0.0.1');
   return app;
+}
+
+/**
+ * The per-IP limits live in Redis, shared by every app instance; every spec
+ * calls from 127.0.0.1. Start each app with no hits counted, as the old
+ * per-process store did, so one spec's logins don't throttle the next.
+ */
+async function clearRateLimits(app: INestApplication): Promise<void> {
+  const redis = app.get<Redis>(REDIS_CLIENT);
+  let cursor = '0';
+  do {
+    const [next, keys] = await redis.scan(cursor, 'MATCH', `${THROTTLE_KEY_PREFIX}*`, 'COUNT', 500);
+    if (keys.length) await redis.del(...keys);
+    cursor = next;
+  } while (cursor !== '0');
 }
 
 /** Returns the app's TCP port — sockets need a real port. */
