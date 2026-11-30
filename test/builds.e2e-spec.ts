@@ -210,7 +210,9 @@ describe('Builds — M6 (e2e)', () => {
     expect(notFound.status).toBe(404);
   });
 
-  it('checks compatibility for any authenticated role, cross-org, without erroring on mismatch', async () => {
+  // B-07: existence, platform and readiness are for the build's org and its
+  // testers; anyone else gets the very same 404 as for a build that doesn't exist.
+  it('checks compatibility for the build org and its testers, 404 for anyone else', async () => {
     const testId = await createDraftTest(app, studioToken);
     await uploadAndConfirmBuild(app, studioToken, testId, 'windows', '1.0.0');
     const buildId = await waitForBuildId(app, studioToken, testId);
@@ -226,10 +228,28 @@ describe('Builds — M6 (e2e)', () => {
       supportedPlatforms: ['windows'],
     });
 
+    const missing = await request(app.getHttpServer())
+      .get(`/builds/${uuidv7()}/compatibility`)
+      .query({ platform: 'macos' })
+      .set('Authorization', `Bearer ${rivalToken}`);
+    for (const token of [rivalToken, outsiderToken]) {
+      const stranger = await request(app.getHttpServer())
+        .get(`/builds/${buildId}/compatibility`)
+        .query({ platform: 'macos' })
+        .set('Authorization', `Bearer ${token}`);
+      expect(stranger.status).toBe(404);
+      expect(stranger.body.code).toBe(missing.body.code);
+      expect(stranger.body.message).toBe(missing.body.message);
+    }
+
+    // A tester from another org (the player tutorial) gets the real answer.
+    await sql`
+      INSERT INTO participations (id, test_id, user_id, status)
+      VALUES (${uuidv7()}, ${testId}, ${OUTSIDER.userId}, 'tutorial')`;
     const mismatched = await request(app.getHttpServer())
       .get(`/builds/${buildId}/compatibility`)
       .query({ platform: 'macos' })
-      .set('Authorization', `Bearer ${rivalToken}`);
+      .set('Authorization', `Bearer ${outsiderToken}`);
     expect(mismatched.status).toBe(200);
     expect(mismatched.body.compatible).toBe(false);
     expect(mismatched.body.reasons.length).toBeGreaterThan(0);
@@ -276,7 +296,7 @@ describe('Builds — M6 (e2e)', () => {
     const noParticipation = await request(app.getHttpServer())
       .get(`/builds/${buildId}/download-url`)
       .set('Authorization', `Bearer ${playerToken}`);
-    expect(noParticipation.status).toBe(403);
+    expect(noParticipation.status).toBe(404); // B-07: same as a build that doesn't exist
 
     const participationId = uuidv7();
     await sql`
@@ -347,8 +367,8 @@ describe('Builds — M6 (e2e)', () => {
     expect(served.equals(BUILD_BYTES)).toBe(true);
   });
 
-  // `/compatibility` answers any account (the player tutorial uses it) and
-  // `failureReason` can carry the malware signature the scanner found.
+  // `/compatibility` answers the build's org and its testers (the player
+  // tutorial) and `failureReason` can carry the malware signature found.
   it('never shows another org why a build failed — compatibility and download-url', async () => {
     const testId = await createDraftTest(app, studioToken);
     const buildId = uuidv7();
@@ -368,21 +388,27 @@ describe('Builds — M6 (e2e)', () => {
     expect(asOwner.body.reasons).toContain(threat);
 
     for (const token of [rivalToken, outsiderToken]) {
-      const crossOrg = await request(app.getHttpServer())
+      const stranger = await request(app.getHttpServer())
         .get(`/builds/${buildId}/compatibility`)
         .query({ platform: 'windows' })
         .set('Authorization', `Bearer ${token}`);
-      expect(crossOrg.status).toBe(200);
-      expect(crossOrg.body).toEqual({
-        compatible: false,
-        reasons: ['Build indisponível no momento'],
-        supportedPlatforms: ['windows'],
-      });
+      expect(stranger.status).toBe(404);
+      expect(JSON.stringify(stranger.body)).not.toContain('EICAR');
     }
 
     await sql`
       INSERT INTO participations (id, test_id, user_id, status)
       VALUES (${uuidv7()}, ${testId}, ${OUTSIDER.userId}, 'ready')`;
+    const crossOrgTester = await request(app.getHttpServer())
+      .get(`/builds/${buildId}/compatibility`)
+      .query({ platform: 'windows' })
+      .set('Authorization', `Bearer ${outsiderToken}`);
+    expect(crossOrgTester.status).toBe(200);
+    expect(crossOrgTester.body).toEqual({
+      compatible: false,
+      reasons: ['Build indisponível no momento'],
+      supportedPlatforms: ['windows'],
+    });
     const outsiderDownload = await request(app.getHttpServer())
       .get(`/builds/${buildId}/download-url`)
       .set('Authorization', `Bearer ${outsiderToken}`);

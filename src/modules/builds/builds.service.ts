@@ -56,15 +56,17 @@ export class BuildsService {
    * `compatible: false` + readable reasons, never an error. `os`/`arch` are
    * accepted (per the design contract) but not matched against anything —
    * `builds` stores no OS/arch data, only `platform` (DECISIONS.md §3).
-   * Any account may ask (the player tutorial does), so a caller outside the
-   * build's org only learns that it isn't ready — never why (see `unreadyReason`).
+   * The build's org and its testers may ask (the player tutorial does); a
+   * tester outside the org only learns that it isn't ready — never why (see
+   * `unreadyReason`). Anyone else gets the 404 of a build that doesn't exist.
    */
   async checkCompatibility(
     callerOrganizationId: string,
+    userId: string,
     id: string,
     query: CompatibilityQuery,
   ): Promise<CompatibilityReport> {
-    const build = await this.findAnyOrgOrThrow(id);
+    const build = await this.findVisibleOrThrow(id, userId, callerOrganizationId);
     const reasons: string[] = [];
 
     if (build.status !== 'validated') {
@@ -101,12 +103,9 @@ export class BuildsService {
     id: string,
     query: DownloadUrlQuery,
   ): Promise<DownloadUrlResponse> {
-    const build = await this.findAnyOrgOrThrow(id);
-
-    const active = await this.repo.hasActiveParticipation(build.testId, userId);
-    if (!active) {
-      throw AppException.forbidden('Sem participação ativa neste teste');
-    }
+    // Testers only, whatever the org; without a participation it's the same
+    // 404 as a missing build, so the answer doesn't tell that it exists.
+    const build = await this.findVisibleOrThrow(id, userId);
     if (build.status !== 'validated') {
       throw AppException.conflict(unreadyReason(build, callerOrganizationId));
     }
@@ -199,10 +198,18 @@ export class BuildsService {
     return this.config.get<string>('jwt.accessSecret')!;
   }
 
-  private async findAnyOrgOrThrow(id: string): Promise<BuildRow> {
+  /**
+   * The build, if the caller may see it: someone with an active participation
+   * in its test, or — when `orgId` is given — a member of the build's org.
+   * Otherwise the same 404 as a build that doesn't exist (RN-01: cross-org is
+   * 404, never 403), so the answer can't be used to find builds of other orgs.
+   */
+  private async findVisibleOrThrow(id: string, userId: string, orgId?: string): Promise<BuildRow> {
     const build = await this.repo.findByIdAnyOrg(id);
     if (!build) throw AppException.notFound();
-    return build;
+    if (orgId !== undefined && build.organizationId === orgId) return build;
+    if (await this.repo.hasActiveParticipation(build.testId, userId)) return build;
+    throw AppException.notFound();
   }
 }
 

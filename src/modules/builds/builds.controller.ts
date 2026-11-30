@@ -41,10 +41,11 @@ export class BuildsController {
   @ZodResponse({ type: CompatibilityReportDto })
   checkCompatibility(
     @CurrentUser('organizationId') organizationId: string,
+    @CurrentUser('userId') userId: string,
     @Param('id') id: string,
     @Query() query: CompatibilityQueryDto,
   ) {
-    return this.builds.checkCompatibility(organizationId, id, query);
+    return this.builds.checkCompatibility(organizationId, userId, id, query);
   }
 
   @Get(':id/download-url')

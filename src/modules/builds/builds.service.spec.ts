@@ -80,7 +80,9 @@ describe('BuildsService', () => {
     it("never hands another org the build's failure reason (it can name the malware)", async () => {
       repo.findByIdAnyOrg.mockResolvedValue(makeBuild({ status: 'failed', failureReason: THREAT }));
 
-      const report = await service.checkCompatibility(OTHER_ORG, BUILD_ID, { platform: 'windows' });
+      const report = await service.checkCompatibility(OTHER_ORG, USER_ID, BUILD_ID, {
+        platform: 'windows',
+      });
 
       expect(report).toEqual({
         compatible: false,
@@ -92,7 +94,7 @@ describe('BuildsService', () => {
     it('gives the owning studio the real reason', async () => {
       repo.findByIdAnyOrg.mockResolvedValue(makeBuild({ status: 'failed', failureReason: THREAT }));
 
-      const report = await service.checkCompatibility(STUDIO_ORG, BUILD_ID, {
+      const report = await service.checkCompatibility(STUDIO_ORG, USER_ID, BUILD_ID, {
         platform: 'windows',
       });
 
@@ -100,15 +102,47 @@ describe('BuildsService', () => {
     });
 
     it('stays compatible for any org once validated, with platform mismatches still explained', async () => {
-      const ok = await service.checkCompatibility(OTHER_ORG, BUILD_ID, { platform: 'windows' });
+      const ok = await service.checkCompatibility(OTHER_ORG, USER_ID, BUILD_ID, {
+        platform: 'windows',
+      });
       expect(ok).toEqual({ compatible: true, reasons: [], supportedPlatforms: ['windows'] });
 
-      const mismatch = await service.checkCompatibility(OTHER_ORG, BUILD_ID, { platform: 'macos' });
+      const mismatch = await service.checkCompatibility(OTHER_ORG, USER_ID, BUILD_ID, {
+        platform: 'macos',
+      });
       expect(mismatch.reasons).toEqual(['Build disponível apenas para windows']);
+    });
+
+    // B-07: existence, platform and readiness only for the build's org and its testers.
+    it('404s a caller from another org with no participation, like a missing build', async () => {
+      repo.hasActiveParticipation.mockResolvedValue(false);
+
+      await expect(
+        service.checkCompatibility(OTHER_ORG, USER_ID, BUILD_ID, { platform: 'windows' }),
+      ).rejects.toMatchObject({ status: 404 });
+      expect(repo.hasActiveParticipation).toHaveBeenCalledWith(TEST_ID, USER_ID);
+    });
+
+    it('answers the owning studio without asking for a participation', async () => {
+      repo.hasActiveParticipation.mockResolvedValue(false);
+
+      await expect(
+        service.checkCompatibility(STUDIO_ORG, USER_ID, BUILD_ID, { platform: 'windows' }),
+      ).resolves.toMatchObject({ compatible: true });
     });
   });
 
   describe('getDownloadUrl', () => {
+    // B-07: was a 403 that told apart "exists" from "doesn't".
+    it('404s a player with no active participation, like a missing build', async () => {
+      repo.hasActiveParticipation.mockResolvedValue(false);
+
+      await expect(service.getDownloadUrl(USER_ID, OTHER_ORG, BUILD_ID, {})).rejects.toMatchObject({
+        status: 404,
+      });
+      expect(storage.createDownloadUrl).not.toHaveBeenCalled();
+    });
+
     it('409s with a generic message for a player outside the build org', async () => {
       repo.findByIdAnyOrg.mockResolvedValue(makeBuild({ status: 'failed', failureReason: THREAT }));
 
