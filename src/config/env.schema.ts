@@ -64,6 +64,39 @@ export const envSchema = z
     AUTH_AVAILABILITY_THROTTLE_TTL: z.coerce.number().int().positive(),
     AUTH_AVAILABILITY_THROTTLE_LIMIT: z.coerce.number().int().positive(),
 
+    /**
+     * Global API throttle (every HTTP route without its own limit): at most
+     * LIMIT requests per TTL seconds, counted per route and per caller — the
+     * user id when authenticated, the IP otherwise.
+     */
+    API_THROTTLE_TTL: z.coerce.number().int().positive(),
+    API_THROTTLE_LIMIT: z.coerce.number().int().positive(),
+    /** Stricter tier for the upload-URL routes (build, game assets, session recordings). */
+    UPLOAD_URL_THROTTLE_TTL: z.coerce.number().int().positive(),
+    UPLOAD_URL_THROTTLE_LIMIT: z.coerce.number().int().positive(),
+    /** Stricter tier for requesting a report export (each one enqueues a job). */
+    REPORT_EXPORT_THROTTLE_TTL: z.coerce.number().int().positive(),
+    REPORT_EXPORT_THROTTLE_LIMIT: z.coerce.number().int().positive(),
+    /** Public web-build play route (per IP: the iframe sends no token). */
+    PLAY_THROTTLE_TTL: z.coerce.number().int().positive(),
+    PLAY_THROTTLE_LIMIT: z.coerce.number().int().positive(),
+    /** POST /auth/refresh (per IP: it authenticates by cookie, not bearer). */
+    AUTH_REFRESH_THROTTLE_TTL: z.coerce.number().int().positive(),
+    AUTH_REFRESH_THROTTLE_LIMIT: z.coerce.number().int().positive(),
+    /** /health and /health/ready (per IP) — loose enough for probes and monitoring. */
+    HEALTH_THROTTLE_TTL: z.coerce.number().int().positive(),
+    HEALTH_THROTTLE_LIMIT: z.coerce.number().int().positive(),
+
+    /**
+     * Login failures per (e-mail, IP): after THRESHOLD consecutive failures
+     * the pair waits BASE seconds, doubling at each further failure up to
+     * MAX. WINDOW is how long a failure is remembered without a new one.
+     */
+    LOGIN_BACKOFF_THRESHOLD: z.coerce.number().int().positive(),
+    LOGIN_BACKOFF_BASE_SECONDS: z.coerce.number().int().positive(),
+    LOGIN_BACKOFF_MAX_SECONDS: z.coerce.number().int().positive(),
+    LOGIN_BACKOFF_WINDOW_SECONDS: z.coerce.number().int().positive(),
+
     /** Lifetime of a password-reset token (raw value lives only in the e-mail). */
     PASSWORD_RESET_TTL: durationString,
 
@@ -117,6 +150,23 @@ export const envSchema = z
         code: 'custom',
         path: ['JWT_REFRESH_SECRET'],
         message: 'JWT_REFRESH_SECRET must differ from JWT_ACCESS_SECRET',
+      });
+    }
+
+    // The failure count must outlive the longest wait: otherwise it expires
+    // during the backoff and the next attempt starts over with no delay.
+    if (env.LOGIN_BACKOFF_BASE_SECONDS > env.LOGIN_BACKOFF_MAX_SECONDS) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['LOGIN_BACKOFF_BASE_SECONDS'],
+        message: 'LOGIN_BACKOFF_BASE_SECONDS must not exceed LOGIN_BACKOFF_MAX_SECONDS',
+      });
+    }
+    if (env.LOGIN_BACKOFF_WINDOW_SECONDS <= env.LOGIN_BACKOFF_MAX_SECONDS) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['LOGIN_BACKOFF_WINDOW_SECONDS'],
+        message: 'LOGIN_BACKOFF_WINDOW_SECONDS must be greater than LOGIN_BACKOFF_MAX_SECONDS',
       });
     }
 

@@ -26,6 +26,22 @@ const validEnv = {
   PASSWORD_RESET_TTL: '1h',
   CHAT_MESSAGE_THROTTLE_TTL: '10',
   CHAT_MESSAGE_THROTTLE_LIMIT: '10',
+  API_THROTTLE_TTL: '60',
+  API_THROTTLE_LIMIT: '300',
+  UPLOAD_URL_THROTTLE_TTL: '60',
+  UPLOAD_URL_THROTTLE_LIMIT: '60',
+  REPORT_EXPORT_THROTTLE_TTL: '60',
+  REPORT_EXPORT_THROTTLE_LIMIT: '5',
+  PLAY_THROTTLE_TTL: '60',
+  PLAY_THROTTLE_LIMIT: '240',
+  AUTH_REFRESH_THROTTLE_TTL: '60',
+  AUTH_REFRESH_THROTTLE_LIMIT: '20',
+  HEALTH_THROTTLE_TTL: '60',
+  HEALTH_THROTTLE_LIMIT: '600',
+  LOGIN_BACKOFF_THRESHOLD: '5',
+  LOGIN_BACKOFF_BASE_SECONDS: '2',
+  LOGIN_BACKOFF_MAX_SECONDS: '900',
+  LOGIN_BACKOFF_WINDOW_SECONDS: '3600',
 };
 
 describe('validateEnv', () => {
@@ -107,6 +123,25 @@ describe('validateEnv', () => {
         expect(() => validateEnv({ ...validEnv, TRUST_PROXY: value })).toThrowError(/TRUST_PROXY/);
       },
     );
+  });
+
+  describe('LOGIN_BACKOFF_*', () => {
+    it('rejects a base delay above the cap', () => {
+      expect(() =>
+        validateEnv({
+          ...validEnv,
+          LOGIN_BACKOFF_BASE_SECONDS: '901',
+          LOGIN_BACKOFF_WINDOW_SECONDS: '3600',
+        }),
+      ).toThrowError(/LOGIN_BACKOFF_BASE_SECONDS/);
+    });
+
+    it('requires the failure window to outlast the longest wait', () => {
+      expect(() => validateEnv({ ...validEnv, LOGIN_BACKOFF_WINDOW_SECONDS: '900' })).toThrowError(
+        /LOGIN_BACKOFF_WINDOW_SECONDS/,
+      );
+      expect(() => validateEnv({ ...validEnv, LOGIN_BACKOFF_WINDOW_SECONDS: '901' })).not.toThrow();
+    });
   });
 
   // CFG-01 regression: every variable documented in .env.example is required.

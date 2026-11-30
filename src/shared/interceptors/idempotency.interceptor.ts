@@ -11,6 +11,8 @@ import type { AuthUser } from '../auth/roles';
 const MUTATION_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 const PROCESSING_TTL_SECONDS = 60;
 const RESULT_TTL_SECONDS = 60 * 60 * 24; // replay window: 24h
+/** UUIDs and the like. Bounds what a client puts into a Redis key kept for 24h. */
+const IDEMPOTENCY_KEY_FORMAT = /^[A-Za-z0-9_-]{8,128}$/;
 
 /**
  * Auth endpoints mint per-request secrets (access tokens, refresh cookies)
@@ -42,7 +44,11 @@ function canonicalize(value: unknown): unknown {
 }
 
 function hashPayload(body: unknown): string {
-  return createHash('sha256').update(JSON.stringify(canonicalize(body ?? {}))).digest('hex');
+  return sha256(JSON.stringify(canonicalize(body ?? {})));
+}
+
+function sha256(text: string): string {
+  return createHash('sha256').update(text).digest('hex');
 }
 
 /**
@@ -70,13 +76,22 @@ export class IdempotencyInterceptor implements NestInterceptor {
 
     const key = request.headers['idempotency-key'];
     if (!key || typeof key !== 'string') return next.handle();
+    if (!IDEMPOTENCY_KEY_FORMAT.test(key)) {
+      return throwError(() =>
+        AppException.validation('Idempotency-Key inválida', {
+          'Idempotency-Key': 'Use de 8 a 128 caracteres: letras, números, "-" ou "_"',
+        }),
+      );
+    }
 
-    // Bind the cache slot to who's asking and exactly what they're asking for —
-    // not just the method/URL/key — so the same key can never replay a
-    // response minted for a different caller or a different payload.
-    const scope = request.user?.userId ?? 'anon';
+    // Bind the cache slot to who's asking — user AND organization, since one
+    // user can act in several — and exactly what they're asking for, so the
+    // same key can never replay a response minted for a different caller,
+    // org or payload. The route is hashed: a long URL can't bloat the key.
+    const scope = request.user ? `${request.user.userId}:${request.user.organizationId}` : 'anon';
+    const routeHash = sha256(`${request.method} ${request.originalUrl}`);
     const payloadHash = hashPayload(request.body);
-    const redisKey = `idem:${scope}:${request.method}:${request.originalUrl}:${key}:${payloadHash}`;
+    const redisKey = `idem:${scope}:${routeHash}:${key}:${payloadHash}`;
 
     return from(this.redis.get(redisKey)).pipe(
       mergeMap((existingRaw) => {

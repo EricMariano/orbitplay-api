@@ -15,6 +15,7 @@ import { ZodResponse } from 'nestjs-zod';
 import { STUDIO_ROLES } from '../../shared/auth/roles';
 import { CurrentUser } from '../../shared/decorators/current-user.decorator';
 import { Roles } from '../../shared/decorators/roles.decorator';
+import { ThrottleTier } from '../../shared/decorators/throttle-tier.decorator';
 import {
   CreateReportExportDto,
   RateSessionDto,
@@ -111,6 +112,7 @@ export class ReportsController {
   }
 
   @Post('exports')
+  @ThrottleTier('export')
   @Roles(...STUDIO_ROLES)
   @HttpCode(HttpStatus.ACCEPTED)
   @ZodResponse({ status: HttpStatus.ACCEPTED, type: ReportExportDto })

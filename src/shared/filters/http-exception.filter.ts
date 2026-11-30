@@ -10,6 +10,7 @@ import { ThrottlerException } from '@nestjs/throttler';
 import type { Request, Response } from 'express';
 import { ZodValidationException } from 'nestjs-zod';
 import type { ZodError } from 'zod';
+import { AppException } from '../errors/app.exception';
 import { isConnectivityError } from '../errors/connectivity-error';
 import { codeForStatus, ErrorCode, type ErrorEnvelope } from '../errors/error-envelope';
 
@@ -42,6 +43,9 @@ export class HttpExceptionFilter implements ExceptionFilter {
 
     if (envelope.statusCode === HttpStatus.SERVICE_UNAVAILABLE) {
       response.setHeader('Retry-After', String(RETRY_AFTER_SECONDS));
+    }
+    if (exception instanceof AppException && exception.retryAfterSeconds !== undefined) {
+      response.setHeader('Retry-After', String(exception.retryAfterSeconds));
     }
 
     if (envelope.statusCode >= HttpStatus.INTERNAL_SERVER_ERROR) {

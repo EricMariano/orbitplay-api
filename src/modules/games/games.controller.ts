@@ -17,6 +17,7 @@ import { z } from 'zod';
 import type { Request } from 'express';
 import { CurrentUser } from '../../shared/decorators/current-user.decorator';
 import { Roles } from '../../shared/decorators/roles.decorator';
+import { ThrottleTier } from '../../shared/decorators/throttle-tier.decorator';
 import { STUDIO_ROLES, type RoleValue } from '../../shared/auth/roles';
 import { AppException } from '../../shared/errors/app.exception';
 import {
@@ -111,6 +112,7 @@ export class GamesController {
   }
 
   @Post(':id/assets/upload-url')
+  @ThrottleTier('upload')
   @Roles(...STUDIO_ROLES)
   @HttpCode(HttpStatus.CREATED)
   @ZodResponse({ status: HttpStatus.CREATED, type: AssetUploadUrlResponseDto })

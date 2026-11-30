@@ -6,6 +6,7 @@ import { ZodResponse } from 'nestjs-zod';
 import { CurrentUser } from '../../shared/decorators/current-user.decorator';
 import { Public } from '../../shared/decorators/public.decorator';
 import { Roles } from '../../shared/decorators/roles.decorator';
+import { ThrottleTier } from '../../shared/decorators/throttle-tier.decorator';
 import { Role, STUDIO_ROLES } from '../../shared/auth/roles';
 import { BuildDto } from '../tests/dto/test.dto';
 import { BuildsService } from './builds.service';
@@ -41,10 +42,11 @@ export class BuildsController {
   @ZodResponse({ type: CompatibilityReportDto })
   checkCompatibility(
     @CurrentUser('organizationId') organizationId: string,
+    @CurrentUser('userId') userId: string,
     @Param('id') id: string,
     @Query() query: CompatibilityQueryDto,
   ) {
-    return this.builds.checkCompatibility(organizationId, id, query);
+    return this.builds.checkCompatibility(organizationId, userId, id, query);
   }
 
   @Get(':id/download-url')
@@ -70,6 +72,7 @@ export class BuildsController {
    */
   @Public()
   @ApiExcludeEndpoint()
+  @ThrottleTier('play')
   @Get(':id/play/:token/*path')
   async play(
     @Param('id') id: string,

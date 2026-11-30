@@ -31,6 +31,13 @@ export const RECORDING_UPLOAD_TTL_SECONDS = 3600;
  */
 export const MAX_RECORDING_PARTS = 1000;
 
+/**
+ * Biggest part one presigned URL accepts. The web cuts a part once its buffer
+ * passes 8 MiB (one more MediaRecorder chunk may land on top); 64 MiB leaves
+ * room for high bitrates while capping what a single URL can write.
+ */
+export const MAX_RECORDING_PART_BYTES = 64 * 1024 * 1024;
+
 /** Recordings (stored + still uploading) one session may hold. */
 export const MAX_RECORDINGS_PER_SESSION = 10;
 
@@ -43,10 +50,10 @@ export const RECORDING_UPLOAD_WINDOW_MS = 2 * 60 * 60 * 1000;
 
 export const recordingUploadUrlRequestSchema = z.object({
   contentType: z.enum(recordingContentTypeValues),
-  // Advisory, on every call: the recording's expected total size or this
-  // part's size — both fit the range. Only range-checked here; the presigned
-  // part URL doesn't bind it, and `complete` enforces the real object size
-  // (`stat`, 1..MAX_RECORDING_BYTES) before any row exists.
+  // This part's exact size: it is signed into the part URL (the storage
+  // refuses any other length), capped at MAX_RECORDING_PART_BYTES and summed
+  // per upload up to MAX_RECORDING_BYTES. `complete` still checks the real
+  // object size (`stat`) before any row exists.
   sizeBytes: z
     .number()
     .int()

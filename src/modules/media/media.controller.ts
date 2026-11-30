@@ -3,6 +3,7 @@ import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { ZodResponse } from 'nestjs-zod';
 import { CurrentUser } from '../../shared/decorators/current-user.decorator';
 import { Roles } from '../../shared/decorators/roles.decorator';
+import { ThrottleTier } from '../../shared/decorators/throttle-tier.decorator';
 import { Role, STUDIO_ROLES } from '../../shared/auth/roles';
 import {
   PlaybackUrlResponseDto,
@@ -20,6 +21,7 @@ export class MediaController {
   constructor(private readonly media: MediaService) {}
 
   @Post(':id/recordings/upload-url')
+  @ThrottleTier('upload')
   @Roles(Role.PLAYER)
   @HttpCode(HttpStatus.CREATED)
   @ZodResponse({ status: HttpStatus.CREATED, type: RecordingUploadUrlResponseDto })
