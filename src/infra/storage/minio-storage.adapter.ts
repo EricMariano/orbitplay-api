@@ -86,6 +86,7 @@ export class MinioStorageAdapter implements StoragePort {
     key: string,
     uploadId: string,
     partNumber: number,
+    sizeBytes: number,
     expiresInSeconds = 900,
   ): Promise<string> {
     const command = new UploadPartCommand({
@@ -93,6 +94,7 @@ export class MinioStorageAdapter implements StoragePort {
       Key: key,
       UploadId: uploadId,
       PartNumber: partNumber,
+      ContentLength: sizeBytes,
     });
     return getSignedUrl(this.client, command, { expiresIn: expiresInSeconds });
   }

@@ -32,11 +32,15 @@ export interface StoragePort {
   createDownloadUrl(key: string, expiresInSeconds?: number): Promise<string>;
   /** Start a multipart upload; returns the storage `uploadId`. */
   createMultipartUpload(key: string, contentType: string): Promise<string>;
-  /** Presigned URL for a single multipart part (client PUTs bytes there). */
+  /**
+   * Presigned URL for a single multipart part (client PUTs bytes there).
+   * `sizeBytes` is signed: the storage refuses a PUT of any other length.
+   */
   createUploadPartUrl(
     key: string,
     uploadId: string,
     partNumber: number,
+    sizeBytes: number,
     expiresInSeconds?: number,
   ): Promise<string>;
   /** Assemble previously uploaded parts into the final object. */

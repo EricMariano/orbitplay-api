@@ -11,6 +11,8 @@ import { GAME_IDS, ORG_ID, SEED_EMAILS, SEED_PASSWORD, USER_IDS } from '../src/i
 import { redisConnectionOptions } from '../src/infra/queue/connection';
 import { MAIN_QUEUE } from '../src/infra/queue/queue.constants';
 import {
+  MAX_RECORDING_BYTES,
+  MAX_RECORDING_PART_BYTES,
   MAX_RECORDING_PARTS,
   MAX_RECORDINGS_PER_SESSION,
 } from '../src/modules/media/dto/media.dto';
@@ -283,6 +285,116 @@ describe('Media (e2e)', () => {
       .set('Authorization', `Bearer ${playerToken}`)
       .send({ contentType: 'video/webm', sizeBytes: 16, kind: 'screen_recording', ...body });
   }
+
+  // M-03: the part URL binds the size it was asked for, so a player can't
+  // push more bytes into the bucket than the recording is allowed to hold.
+  it('lets a part URL write only the size it was requested for', async () => {
+    const sessionId = await seedSession('recording', null);
+    const first = await startUpload(sessionId, { sizeBytes: 1024, partNumber: 1 });
+    expect(first.status).toBe(201);
+    const exact = await fetch(first.body.uploadUrl as string, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'video/webm' },
+      body: Buffer.alloc(1024),
+    });
+    expect(exact.status).toBe(200);
+
+    const second = await startUpload(sessionId, {
+      sizeBytes: 1024,
+      partNumber: 2,
+      uploadId: first.body.uploadId,
+    });
+    expect(second.status).toBe(201);
+    const bigger = await fetch(second.body.uploadUrl as string, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'video/webm' },
+      body: Buffer.alloc(2048),
+    });
+    expect(bigger.status).toBe(403);
+  });
+
+  // Same calls as orbitplay-web's createRecordingUpload: start() opens the
+  // upload with partBytes and drops that URL; every part then asks for a URL
+  // with its exact size, the last one shorter; complete joins them.
+  it('accepts the web client flow with part URLs bound to each exact size', async () => {
+    const sessionId = await seedSession('recording', null);
+    const start = await startUpload(sessionId, { sizeBytes: 8 * 1024 * 1024, partNumber: 1 });
+    expect(start.status).toBe(201);
+    const { uploadId, storageKey } = start.body as { uploadId: string; storageKey: string };
+
+    const chunks = [Buffer.alloc(8 * 1024 * 1024 + 4321, 1), Buffer.alloc(1234, 2)];
+    const parts: { partNumber: number; etag: string }[] = [];
+    for (const [i, body] of chunks.entries()) {
+      const partNumber = i + 1;
+      const url = await startUpload(sessionId, { sizeBytes: body.length, partNumber, uploadId });
+      expect(url.status).toBe(201);
+      const put = await fetch(url.body.uploadUrl as string, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'video/webm' },
+        body,
+      });
+      expect(put.status).toBe(200);
+      parts.push({ partNumber, etag: put.headers.get('etag')! });
+    }
+
+    const complete = await request(app.getHttpServer())
+      .post(`/sessions/${sessionId}/recordings/complete`)
+      .set('Authorization', `Bearer ${playerToken}`)
+      .send({ storageKey, durationMs: 2000, uploadId, parts });
+    expect(complete.status).toBe(202);
+    const stored = await workerDeps.storage.stat(storageKey);
+    expect(stored?.sizeBytes).toBe(chunks[0].length + chunks[1].length);
+  });
+
+  it(`422s a part above ${MAX_RECORDING_PART_BYTES} bytes`, async () => {
+    const sessionId = await seedSession('recording', null);
+    const res = await startUpload(sessionId, { sizeBytes: MAX_RECORDING_PART_BYTES + 1 });
+    expect(res.status).toBe(422);
+    expect(res.body.code).toBe('VALIDATION_ERROR');
+    expect(res.body.fieldErrors).toHaveProperty('sizeBytes');
+  });
+
+  it(`422s the part that would take a recording past ${MAX_RECORDING_BYTES} bytes`, async () => {
+    const sessionId = await seedSession('recording', null);
+    const fullParts = MAX_RECORDING_BYTES / MAX_RECORDING_PART_BYTES;
+    const first = await startUpload(sessionId, { sizeBytes: MAX_RECORDING_PART_BYTES });
+    expect(first.status).toBe(201);
+    const uploadId = first.body.uploadId as string;
+    const part = (partNumber: number, sizeBytes = MAX_RECORDING_PART_BYTES) =>
+      startUpload(sessionId, { sizeBytes, partNumber, uploadId });
+
+    for (let n = 2; n <= fullParts; n++) expect((await part(n)).status).toBe(201);
+    // Asking again for a part already counted replaces it, it doesn't add up.
+    expect((await part(fullParts)).status).toBe(201);
+
+    const over = await part(fullParts + 1, 1);
+    expect(over.status).toBe(422);
+    expect(over.body.fieldErrors).toHaveProperty('sizeBytes');
+
+    // One byte of room left; a refused part must not keep its size counted.
+    expect((await part(fullParts, MAX_RECORDING_PART_BYTES - 1)).status).toBe(201);
+    expect((await part(fullParts + 2, 2)).status).toBe(422);
+    expect((await part(fullParts + 1, 1)).status).toBe(201);
+  });
+
+  it('keeps a part counted at its earlier size when a bigger retry of it is refused', async () => {
+    const sessionId = await seedSession('recording', null);
+    const half = MAX_RECORDING_PART_BYTES / 2;
+    const first = await startUpload(sessionId, { sizeBytes: half, partNumber: 1 });
+    const uploadId = first.body.uploadId as string;
+    const part = (partNumber: number, sizeBytes: number) =>
+      startUpload(sessionId, { sizeBytes, partNumber, uploadId });
+    const lastFull = MAX_RECORDING_BYTES / MAX_RECORDING_PART_BYTES;
+    for (let n = 2; n <= lastFull; n++) {
+      expect((await part(n, MAX_RECORDING_PART_BYTES)).status).toBe(201);
+    }
+    expect((await part(lastFull + 1, half)).status).toBe(201); // exactly full
+
+    // Part 1 may already sit in the bucket at `half`: a refused bigger retry
+    // leaves it counted at that size, so there is still no room left.
+    expect((await part(1, MAX_RECORDING_PART_BYTES)).status).toBe(422);
+    expect((await part(lastFull + 2, 1)).status).toBe(422);
+  });
 
   it(`422s a part number above ${MAX_RECORDING_PARTS}`, async () => {
     const res = await startUpload(SESSION.sessionId, { partNumber: MAX_RECORDING_PARTS + 1 });

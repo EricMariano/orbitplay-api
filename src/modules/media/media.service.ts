@@ -17,6 +17,7 @@ import { STORAGE_PORT, type StoragePort } from '../../shared/ports/storage.port'
 import { createdAtFromUuidV7 } from '../../shared/util/uuid';
 import {
   MAX_RECORDING_BYTES,
+  MAX_RECORDING_PART_BYTES,
   MAX_RECORDINGS_PER_SESSION,
   RECORDING_UPLOAD_TTL_SECONDS,
   RECORDING_UPLOAD_WINDOW_MS,
@@ -42,6 +43,27 @@ interface UploadSession {
 const UPLOAD_SESSION_PREFIX = 'recording-upload:';
 /** Per session: sorted set of uploads started but not completed yet (score = expiry, ms). */
 const PENDING_UPLOADS_PREFIX = 'recording-upload-pending:';
+/** Per upload: hash partNumber → bytes signed into that part's URL. */
+const UPLOAD_PARTS_PREFIX = 'recording-upload-parts:';
+
+/**
+ * Records the size signed for one part (asking again for a part replaces it,
+ * as the storage replaces the part) and answers the upload's new total; past
+ * the cap the previous size is put back and -1 comes back instead.
+ * ARGV: partNumber, sizeBytes, max total, ttl (s).
+ */
+const RESERVE_PART_SCRIPT = `
+local previous = redis.call('HGET', KEYS[1], ARGV[1])
+redis.call('HSET', KEYS[1], ARGV[1], ARGV[2])
+local total = 0
+for _, size in ipairs(redis.call('HVALS', KEYS[1])) do total = total + tonumber(size) end
+if total > tonumber(ARGV[3]) then
+  if previous then redis.call('HSET', KEYS[1], ARGV[1], previous) else redis.call('HDEL', KEYS[1], ARGV[1]) end
+  return -1
+end
+redis.call('EXPIRE', KEYS[1], ARGV[4])
+return total
+`;
 
 /**
  * A session stops accepting NEW recordings (an upload already started can
@@ -102,6 +124,11 @@ export class MediaService {
     const apiKind: RecordingKindApi = dto.kind ?? 'screen_recording';
     const kind = toDbRecordingKind(apiKind);
     await this.assertConsent(session.participationId, kind);
+    if (dto.sizeBytes > MAX_RECORDING_PART_BYTES) {
+      throw AppException.validation('Parte da gravação grande demais', {
+        sizeBytes: `Cada parte pode ter até ${MAX_RECORDING_PART_BYTES} bytes`,
+      });
+    }
 
     const partNumber = dto.partNumber ?? 1;
     let storageKey: string;
@@ -138,10 +165,13 @@ export class MediaService {
       }
     }
 
+    await this.reservePartBytes(uploadId, partNumber, dto.sizeBytes);
+    // The URL accepts exactly `sizeBytes`: the storage refuses any other length.
     const uploadUrl = await this.storage.createUploadPartUrl(
       storageKey,
       uploadId,
       partNumber,
+      dto.sizeBytes,
       RECORDING_UPLOAD_TTL_SECONDS,
     );
 
@@ -404,6 +434,32 @@ export class MediaService {
       .exec();
     const failed = replies?.find(([err]) => err)?.[0];
     if (!replies || failed) throw failed ?? new Error('Redis MULTI aborted');
+  }
+
+  /**
+   * Keeps an upload within MAX_RECORDING_BYTES before its part URL is signed:
+   * `complete` checks the real object size, but only once the bytes are
+   * already in the bucket. Kept as long as the upload session.
+   */
+  private async reservePartBytes(
+    uploadId: string,
+    partNumber: number,
+    sizeBytes: number,
+  ): Promise<void> {
+    const total = await this.redis.eval(
+      RESERVE_PART_SCRIPT,
+      1,
+      `${UPLOAD_PARTS_PREFIX}${uploadId}`,
+      partNumber,
+      sizeBytes,
+      MAX_RECORDING_BYTES,
+      RECORDING_UPLOAD_TTL_SECONDS,
+    );
+    if (total === -1) {
+      throw AppException.validation('Gravação grande demais', {
+        sizeBytes: `A gravação pode ter até ${MAX_RECORDING_BYTES} bytes`,
+      });
+    }
   }
 
   /** Best-effort: an entry left behind only expires with its score. */
