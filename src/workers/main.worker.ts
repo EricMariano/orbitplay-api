@@ -8,6 +8,7 @@ import { buildConfig } from '../config/configuration';
 import { validateEnv } from '../config/env.schema';
 import { closeWorkerDeps, createWorkerDeps } from './deps';
 import { handleJob } from './handle-job';
+import { workerLogger } from './logger';
 
 /**
  * Standalone job worker — a SEPARATE process from the API (run with
@@ -39,15 +40,15 @@ async function main(): Promise<void> {
     [worker, MAIN_QUEUE],
     [buildWorker, BUILD_QUEUE],
   ] as const) {
-    consumer.on('ready', () => console.log(`[worker] ready, consuming "${queue}"`));
-    consumer.on('completed', (job) => console.log(`[worker] completed ${job.id} (${job.name})`));
+    consumer.on('ready', () => workerLogger.info({ queue }, 'worker ready'));
+    consumer.on('completed', (job) =>
+      workerLogger.info({ queue, jobId: job.id, job: job.name }, 'job completed'),
+    );
     consumer.on('failed', (job, err) =>
-      console.error(`[worker] failed ${job?.id}: ${err.message}`),
+      workerLogger.error({ queue, jobId: job?.id, job: job?.name, err }, 'job failed'),
     );
     // BullMQ: a Worker without an 'error' listener can stop processing on connection errors.
-    attachRedisErrorLogging(consumer, `worker ${queue}`, (message) =>
-      console.error(`[worker] ${message}`),
-    );
+    attachRedisErrorLogging(consumer, `worker ${queue}`, (message) => workerLogger.error(message));
   }
 
   // OPS-01: the reconciliation sweep is itself just a repeatable job on the
@@ -66,7 +67,7 @@ async function main(): Promise<void> {
   );
 
   async function shutdown(): Promise<void> {
-    console.log('[worker] shutting down…');
+    workerLogger.info('worker shutting down');
     await Promise.all([worker.close(), buildWorker.close()]);
     await closeWorkerDeps(deps);
     process.exit(0);
@@ -76,7 +77,6 @@ async function main(): Promise<void> {
 }
 
 main().catch((error: unknown) => {
-  console.error('[worker] failed to start');
-  console.error(error);
+  workerLogger.fatal({ err: error }, 'worker failed to start');
   process.exit(1);
 });

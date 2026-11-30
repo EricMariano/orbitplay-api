@@ -1,7 +1,9 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import type { Redis } from 'ioredis';
 import type { Readable } from 'node:stream';
 import type { BuildRow } from '../../infra/database/schema/tests';
+import { REDIS_CLIENT } from '../../infra/redis/redis.module';
 import { AppException } from '../../shared/errors/app.exception';
 import { STORAGE_PORT, type StoragePort } from '../../shared/ports/storage.port';
 import { webBuildPrefix } from '../tests/storage-key';
@@ -30,12 +32,17 @@ export interface PlayFile {
   sizeBytes: number;
 }
 
+/** Playable build id → its files' prefix, for the play route. */
+const PLAY_BUILD_CACHE_PREFIX = 'play-build:';
+const PLAY_BUILD_CACHE_TTL_SECONDS = 60;
+
 @Injectable()
 export class BuildsService {
   constructor(
     private readonly repo: BuildsRepository,
     @Inject(STORAGE_PORT) private readonly storage: StoragePort,
     private readonly config: ConfigService,
+    @Inject(REDIS_CLIENT) private readonly redis: Redis,
   ) {}
 
   async get(organizationId: string, id: string): Promise<BuildView> {
@@ -49,15 +56,17 @@ export class BuildsService {
    * `compatible: false` + readable reasons, never an error. `os`/`arch` are
    * accepted (per the design contract) but not matched against anything —
    * `builds` stores no OS/arch data, only `platform` (DECISIONS.md §3).
-   * Any account may ask (the player tutorial does), so a caller outside the
-   * build's org only learns that it isn't ready — never why (see `unreadyReason`).
+   * The build's org and its testers may ask (the player tutorial does); a
+   * tester outside the org only learns that it isn't ready — never why (see
+   * `unreadyReason`). Anyone else gets the 404 of a build that doesn't exist.
    */
   async checkCompatibility(
     callerOrganizationId: string,
+    userId: string,
     id: string,
     query: CompatibilityQuery,
   ): Promise<CompatibilityReport> {
-    const build = await this.findAnyOrgOrThrow(id);
+    const build = await this.findVisibleOrThrow(id, userId, callerOrganizationId);
     const reasons: string[] = [];
 
     if (build.status !== 'validated') {
@@ -94,12 +103,9 @@ export class BuildsService {
     id: string,
     query: DownloadUrlQuery,
   ): Promise<DownloadUrlResponse> {
-    const build = await this.findAnyOrgOrThrow(id);
-
-    const active = await this.repo.hasActiveParticipation(build.testId, userId);
-    if (!active) {
-      throw AppException.forbidden('Sem participação ativa neste teste');
-    }
+    // Testers only, whatever the org; without a participation it's the same
+    // 404 as a missing build, so the answer doesn't tell that it exists.
+    const build = await this.findVisibleOrThrow(id, userId);
     if (build.status !== 'validated') {
       throw AppException.conflict(unreadyReason(build, callerOrganizationId));
     }
@@ -109,7 +115,12 @@ export class BuildsService {
       ? new Date(Date.now() + BUILD_DOWNLOAD_TTL_SECONDS * 1000).toISOString()
       : null;
     const downloadUrl = needsDownload
-      ? await this.storage.createDownloadUrl(build.storageKey, BUILD_DOWNLOAD_TTL_SECONDS)
+      ? // The studio chose the upload's Content-Type: always hand it out as a file.
+        await this.storage.createDownloadUrl(
+          build.storageKey,
+          BUILD_DOWNLOAD_TTL_SECONDS,
+          build.fileName,
+        )
       : null;
 
     return {
@@ -151,11 +162,9 @@ export class BuildsService {
     if (!verifyPlayToken(this.playSecret(), id, token)) throw AppException.notFound();
     const path = normalizeWebPath(rawPath.endsWith('/') ? rawPath + WEB_BUILD_ENTRY_FILE : rawPath);
     if (!path) throw AppException.notFound();
-    const build = await this.repo.findByIdAnyOrg(id);
-    if (!build || build.status !== 'validated' || build.platform !== 'web') {
-      throw AppException.notFound();
-    }
-    const key = webBuildPrefix(build.organizationId, build.testId, build.id) + path;
+    const prefix = await this.playableWebPrefix(id);
+    if (!prefix) throw AppException.notFound();
+    const key = prefix + path;
     const meta = await this.storage.stat(key);
     if (!meta) throw AppException.notFound();
     return {
@@ -165,14 +174,47 @@ export class BuildsService {
     };
   }
 
+  /**
+   * Where a playable (validated, web) build keeps its files, or null. A game
+   * asks for hundreds of files and each would cost a Postgres query, so the
+   * answer is cached for a minute. Only playable builds are cached: `validated`
+   * is final, and removing a build deletes its files, so a stale entry still
+   * ends in 404. Without Redis the route asks Postgres, as before — it never
+   * waits on a Redis that isn't connected.
+   */
+  private async playableWebPrefix(id: string): Promise<string | null> {
+    const cacheKey = `${PLAY_BUILD_CACHE_PREFIX}${id}`;
+    const useCache = this.redis.status === 'ready';
+    const cached = useCache ? await this.redis.get(cacheKey).catch(() => null) : null;
+    if (cached) return cached;
+
+    const build = await this.repo.findByIdAnyOrg(id);
+    if (!build || build.status !== 'validated' || build.platform !== 'web') return null;
+    const prefix = webBuildPrefix(build.organizationId, build.testId, build.id);
+    if (useCache) {
+      await this.redis
+        .set(cacheKey, prefix, 'EX', PLAY_BUILD_CACHE_TTL_SECONDS)
+        .catch(() => undefined);
+    }
+    return prefix;
+  }
+
   private playSecret(): string {
     return this.config.get<string>('jwt.accessSecret')!;
   }
 
-  private async findAnyOrgOrThrow(id: string): Promise<BuildRow> {
+  /**
+   * The build, if the caller may see it: someone with an active participation
+   * in its test, or — when `orgId` is given — a member of the build's org.
+   * Otherwise the same 404 as a build that doesn't exist (RN-01: cross-org is
+   * 404, never 403), so the answer can't be used to find builds of other orgs.
+   */
+  private async findVisibleOrThrow(id: string, userId: string, orgId?: string): Promise<BuildRow> {
     const build = await this.repo.findByIdAnyOrg(id);
     if (!build) throw AppException.notFound();
-    return build;
+    if (orgId !== undefined && build.organizationId === orgId) return build;
+    if (await this.repo.hasActiveParticipation(build.testId, userId)) return build;
+    throw AppException.notFound();
   }
 }
 

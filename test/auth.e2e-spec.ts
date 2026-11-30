@@ -309,6 +309,35 @@ describe('Auth (e2e)', () => {
       expect(res.body.fieldErrors?.password).toBeTypeOf('string');
     });
 
+    // B-06: refused before hashing the new password — same generic answer.
+    it('reset: a made-up or expired token → the same generic 422, password unchanged', async () => {
+      mail.clear();
+      const madeUp = await request(app.getHttpServer())
+        .post('/auth/password/reset')
+        .send({ token: 'x'.repeat(43), password: 'Brand-new-pass1' });
+      expect(madeUp.status).toBe(422);
+      expect(madeUp.body.fieldErrors?.token).toBeTypeOf('string');
+
+      await request(app.getHttpServer()).post('/auth/password/forgot').send({ email });
+      const rawToken = mail.lastResetToken();
+      expect(rawToken).toBeTypeOf('string');
+      await sql`
+        UPDATE password_reset_tokens SET expires_at = now() - interval '1 minute'
+        WHERE used_at IS NULL AND user_id = (SELECT id FROM users WHERE email = ${email})`;
+
+      const expired = await request(app.getHttpServer())
+        .post('/auth/password/reset')
+        .send({ token: rawToken, password: 'Brand-new-pass1' });
+      expect(expired.status).toBe(422);
+      expect(expired.body.message).toBe(madeUp.body.message);
+      expect(expired.body.fieldErrors).toEqual(madeUp.body.fieldErrors);
+
+      const unchanged = await request(app.getHttpServer())
+        .post('/auth/login')
+        .send({ email, password: NEW_PASSWORD });
+      expect(unchanged.status).toBe(200);
+    });
+
     it('restores the seed password so later suites stay deterministic', async () => {
       mail.clear();
       const forgot = await request(app.getHttpServer())

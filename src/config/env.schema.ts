@@ -23,6 +23,23 @@ const durationString = z
 
 const MIN_PRODUCTION_SECRET_LENGTH = 32;
 
+/** Default root credential of the local MinIO (docker/compose.yml) — never valid in production. */
+const DEV_STORAGE_CREDENTIAL = 'minioadmin';
+
+/**
+ * True when the connection string carries the throwaway dev credential shape
+ * (see .env.example): no password, or a password equal to the user name.
+ * A string that does not parse as a URL is left to the driver to reject.
+ */
+function hasWeakDatabaseCredentials(databaseUrl: string): boolean {
+  try {
+    const { username, password } = new URL(databaseUrl);
+    return password === '' || password === username;
+  } catch {
+    return false;
+  }
+}
+
 export const envSchema = z
   .object({
     NODE_ENV: z.enum(['development', 'test', 'production']),
@@ -63,6 +80,39 @@ export const envSchema = z
     /** Stricter IP throttle for signup email-availability checks (anti-enumeration). */
     AUTH_AVAILABILITY_THROTTLE_TTL: z.coerce.number().int().positive(),
     AUTH_AVAILABILITY_THROTTLE_LIMIT: z.coerce.number().int().positive(),
+
+    /**
+     * Global API throttle (every HTTP route without its own limit): at most
+     * LIMIT requests per TTL seconds, counted per route and per caller — the
+     * user id when authenticated, the IP otherwise.
+     */
+    API_THROTTLE_TTL: z.coerce.number().int().positive(),
+    API_THROTTLE_LIMIT: z.coerce.number().int().positive(),
+    /** Stricter tier for the upload-URL routes (build, game assets, session recordings). */
+    UPLOAD_URL_THROTTLE_TTL: z.coerce.number().int().positive(),
+    UPLOAD_URL_THROTTLE_LIMIT: z.coerce.number().int().positive(),
+    /** Stricter tier for requesting a report export (each one enqueues a job). */
+    REPORT_EXPORT_THROTTLE_TTL: z.coerce.number().int().positive(),
+    REPORT_EXPORT_THROTTLE_LIMIT: z.coerce.number().int().positive(),
+    /** Public web-build play route (per IP: the iframe sends no token). */
+    PLAY_THROTTLE_TTL: z.coerce.number().int().positive(),
+    PLAY_THROTTLE_LIMIT: z.coerce.number().int().positive(),
+    /** POST /auth/refresh (per IP: it authenticates by cookie, not bearer). */
+    AUTH_REFRESH_THROTTLE_TTL: z.coerce.number().int().positive(),
+    AUTH_REFRESH_THROTTLE_LIMIT: z.coerce.number().int().positive(),
+    /** /health and /health/ready (per IP) — loose enough for probes and monitoring. */
+    HEALTH_THROTTLE_TTL: z.coerce.number().int().positive(),
+    HEALTH_THROTTLE_LIMIT: z.coerce.number().int().positive(),
+
+    /**
+     * Login failures per (e-mail, IP): after THRESHOLD consecutive failures
+     * the pair waits BASE seconds, doubling at each further failure up to
+     * MAX. WINDOW is how long a failure is remembered without a new one.
+     */
+    LOGIN_BACKOFF_THRESHOLD: z.coerce.number().int().positive(),
+    LOGIN_BACKOFF_BASE_SECONDS: z.coerce.number().int().positive(),
+    LOGIN_BACKOFF_MAX_SECONDS: z.coerce.number().int().positive(),
+    LOGIN_BACKOFF_WINDOW_SECONDS: z.coerce.number().int().positive(),
 
     /** Lifetime of a password-reset token (raw value lives only in the e-mail). */
     PASSWORD_RESET_TTL: durationString,
@@ -127,6 +177,23 @@ export const envSchema = z
       });
     }
 
+    // The failure count must outlive the longest wait: otherwise it expires
+    // during the backoff and the next attempt starts over with no delay.
+    if (env.LOGIN_BACKOFF_BASE_SECONDS > env.LOGIN_BACKOFF_MAX_SECONDS) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['LOGIN_BACKOFF_BASE_SECONDS'],
+        message: 'LOGIN_BACKOFF_BASE_SECONDS must not exceed LOGIN_BACKOFF_MAX_SECONDS',
+      });
+    }
+    if (env.LOGIN_BACKOFF_WINDOW_SECONDS <= env.LOGIN_BACKOFF_MAX_SECONDS) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['LOGIN_BACKOFF_WINDOW_SECONDS'],
+        message: 'LOGIN_BACKOFF_WINDOW_SECONDS must be greater than LOGIN_BACKOFF_MAX_SECONDS',
+      });
+    }
+
     // Dev throwaway values (see .env.example) stay valid outside production.
     if (env.NODE_ENV !== 'production') return;
     for (const name of ['JWT_ACCESS_SECRET', 'JWT_REFRESH_SECRET'] as const) {
@@ -138,6 +205,27 @@ export const envSchema = z
           message: `${name} must be a random secret of at least ${MIN_PRODUCTION_SECRET_LENGTH} characters in production`,
         });
       }
+    }
+
+    // The JWT secrets are not the only dev throwaways in .env.example: booting
+    // production with the MinIO / Postgres defaults would expose the bucket and
+    // the database to anyone who knows the (public) example values.
+    for (const name of ['STORAGE_ACCESS_KEY', 'STORAGE_SECRET_KEY'] as const) {
+      if (env[name] === DEV_STORAGE_CREDENTIAL) {
+        ctx.addIssue({
+          code: 'custom',
+          path: [name],
+          message: `${name} must not be the dev default "${DEV_STORAGE_CREDENTIAL}" in production`,
+        });
+      }
+    }
+    if (hasWeakDatabaseCredentials(env.DATABASE_URL)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['DATABASE_URL'],
+        message:
+          'DATABASE_URL must carry a real password (not empty and not equal to the user name) in production',
+      });
     }
   });
 

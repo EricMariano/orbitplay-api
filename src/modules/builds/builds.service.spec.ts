@@ -1,4 +1,5 @@
 import type { ConfigService } from '@nestjs/config';
+import type { Redis } from 'ioredis';
 import { Readable } from 'node:stream';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BuildRow } from '../../infra/database/schema/tests';
@@ -51,6 +52,7 @@ describe('BuildsService', () => {
     getObjectStream: ReturnType<typeof vi.fn>;
   };
   const config = { get: (key: string) => (key === 'jwt.accessSecret' ? SECRET : undefined) };
+  let redis: ReturnType<typeof fakeRedis>;
   let service: BuildsService;
 
   beforeEach(() => {
@@ -65,10 +67,12 @@ describe('BuildsService', () => {
       stat: vi.fn().mockResolvedValue({ sizeBytes: 12 }),
       getObjectStream: vi.fn().mockResolvedValue(Readable.from([Buffer.from('<html></html>')])),
     };
+    redis = fakeRedis();
     service = new BuildsService(
       repo as unknown as BuildsRepository,
       storage as unknown as StoragePort,
       config as unknown as ConfigService,
+      redis as unknown as Redis,
     );
   });
 
@@ -76,7 +80,9 @@ describe('BuildsService', () => {
     it("never hands another org the build's failure reason (it can name the malware)", async () => {
       repo.findByIdAnyOrg.mockResolvedValue(makeBuild({ status: 'failed', failureReason: THREAT }));
 
-      const report = await service.checkCompatibility(OTHER_ORG, BUILD_ID, { platform: 'windows' });
+      const report = await service.checkCompatibility(OTHER_ORG, USER_ID, BUILD_ID, {
+        platform: 'windows',
+      });
 
       expect(report).toEqual({
         compatible: false,
@@ -88,7 +94,7 @@ describe('BuildsService', () => {
     it('gives the owning studio the real reason', async () => {
       repo.findByIdAnyOrg.mockResolvedValue(makeBuild({ status: 'failed', failureReason: THREAT }));
 
-      const report = await service.checkCompatibility(STUDIO_ORG, BUILD_ID, {
+      const report = await service.checkCompatibility(STUDIO_ORG, USER_ID, BUILD_ID, {
         platform: 'windows',
       });
 
@@ -96,15 +102,47 @@ describe('BuildsService', () => {
     });
 
     it('stays compatible for any org once validated, with platform mismatches still explained', async () => {
-      const ok = await service.checkCompatibility(OTHER_ORG, BUILD_ID, { platform: 'windows' });
+      const ok = await service.checkCompatibility(OTHER_ORG, USER_ID, BUILD_ID, {
+        platform: 'windows',
+      });
       expect(ok).toEqual({ compatible: true, reasons: [], supportedPlatforms: ['windows'] });
 
-      const mismatch = await service.checkCompatibility(OTHER_ORG, BUILD_ID, { platform: 'macos' });
+      const mismatch = await service.checkCompatibility(OTHER_ORG, USER_ID, BUILD_ID, {
+        platform: 'macos',
+      });
       expect(mismatch.reasons).toEqual(['Build disponível apenas para windows']);
+    });
+
+    // B-07: existence, platform and readiness only for the build's org and its testers.
+    it('404s a caller from another org with no participation, like a missing build', async () => {
+      repo.hasActiveParticipation.mockResolvedValue(false);
+
+      await expect(
+        service.checkCompatibility(OTHER_ORG, USER_ID, BUILD_ID, { platform: 'windows' }),
+      ).rejects.toMatchObject({ status: 404 });
+      expect(repo.hasActiveParticipation).toHaveBeenCalledWith(TEST_ID, USER_ID);
+    });
+
+    it('answers the owning studio without asking for a participation', async () => {
+      repo.hasActiveParticipation.mockResolvedValue(false);
+
+      await expect(
+        service.checkCompatibility(STUDIO_ORG, USER_ID, BUILD_ID, { platform: 'windows' }),
+      ).resolves.toMatchObject({ compatible: true });
     });
   });
 
   describe('getDownloadUrl', () => {
+    // B-07: was a 403 that told apart "exists" from "doesn't".
+    it('404s a player with no active participation, like a missing build', async () => {
+      repo.hasActiveParticipation.mockResolvedValue(false);
+
+      await expect(service.getDownloadUrl(USER_ID, OTHER_ORG, BUILD_ID, {})).rejects.toMatchObject({
+        status: 404,
+      });
+      expect(storage.createDownloadUrl).not.toHaveBeenCalled();
+    });
+
     it('409s with a generic message for a player outside the build org', async () => {
       repo.findByIdAnyOrg.mockResolvedValue(makeBuild({ status: 'failed', failureReason: THREAT }));
 
@@ -129,7 +167,11 @@ describe('BuildsService', () => {
       const result = await service.getDownloadUrl(USER_ID, OTHER_ORG, BUILD_ID, {});
 
       expect(result).toMatchObject({ needsDownload: true, downloadUrl: 'https://minio.local/get' });
-      expect(storage.createDownloadUrl).toHaveBeenCalledWith(makeBuild().storageKey, 900);
+      expect(storage.createDownloadUrl).toHaveBeenCalledWith(
+        makeBuild().storageKey,
+        900,
+        'game.zip',
+      );
     });
   });
   describe('playLinkForTest', () => {
@@ -221,5 +263,72 @@ describe('BuildsService', () => {
         status: 404,
       });
     });
+
+    // M-07: a web game loads hundreds of files; only the first one per minute
+    // should cost a Postgres query to find the build.
+    describe('build lookup cache', () => {
+      it('serves more files of the same build without looking the build up again', async () => {
+        const { token } = signPlayToken(SECRET, BUILD_ID);
+
+        await service.openPlayFile(BUILD_ID, token, 'index.html');
+        await service.openPlayFile(BUILD_ID, token, 'assets/app.js');
+
+        expect(repo.findByIdAnyOrg).toHaveBeenCalledTimes(1);
+        expect(storage.stat).toHaveBeenLastCalledWith(`${WEB_PREFIX}assets/app.js`);
+        expect(redis.ttls.get(`play-build:${BUILD_ID}`)).toBe(60);
+      });
+
+      it('keeps asking the database while the build is not playable', async () => {
+        const { token } = signPlayToken(SECRET, BUILD_ID);
+        repo.findByIdAnyOrg.mockResolvedValue(makeBuild({ platform: 'web', status: 'processing' }));
+
+        for (let i = 0; i < 2; i++) {
+          await expect(service.openPlayFile(BUILD_ID, token, 'index.html')).rejects.toMatchObject({
+            status: 404,
+          });
+        }
+        expect(repo.findByIdAnyOrg).toHaveBeenCalledTimes(2);
+        expect(redis.ttls.size).toBe(0);
+      });
+
+      it('still serves from the database when Redis fails', async () => {
+        const { token } = signPlayToken(SECRET, BUILD_ID);
+        redis.get = vi.fn().mockRejectedValue(new Error('Command timed out'));
+        redis.set = vi.fn().mockRejectedValue(new Error('Command timed out'));
+
+        await expect(service.openPlayFile(BUILD_ID, token, 'index.html')).resolves.toMatchObject({
+          sizeBytes: 12,
+        });
+        expect(repo.findByIdAnyOrg).toHaveBeenCalledTimes(1);
+      });
+
+      it('does not wait on Redis while it is not connected', async () => {
+        const { token } = signPlayToken(SECRET, BUILD_ID);
+        redis.status = 'reconnecting';
+
+        await service.openPlayFile(BUILD_ID, token, 'index.html');
+
+        expect(redis.get).not.toHaveBeenCalled();
+        expect(redis.set).not.toHaveBeenCalled();
+        expect(repo.findByIdAnyOrg).toHaveBeenCalledTimes(1);
+      });
+    });
   });
 });
+
+/** In-memory stand-in for the Redis GET / SET EX the play-route cache uses. */
+function fakeRedis() {
+  const values = new Map<string, string>();
+  const ttls = new Map<string, number>();
+  return {
+    status: 'ready',
+    values,
+    ttls,
+    get: vi.fn(async (key: string) => values.get(key) ?? null),
+    set: vi.fn(async (key: string, value: string, _ex: 'EX', seconds: number) => {
+      values.set(key, value);
+      ttls.set(key, seconds);
+      return 'OK';
+    }),
+  };
+}

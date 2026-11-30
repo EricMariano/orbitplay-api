@@ -16,6 +16,13 @@ import { NOTIFICATION_PORT, type NotificationPort } from '../../shared/ports/not
 import type { AuthUser, RoleValue } from '../../shared/auth/roles';
 import { slugify } from '../../shared/util/slugify';
 import { isAtLeast18 } from './age';
+import {
+  loginBackoffPair,
+  loginBackoffSeconds,
+  loginFailuresKey,
+  loginWaitKey,
+  type LoginBackoffConfig,
+} from './login-backoff';
 import type {
   AcceptInviteInput,
   AcceptInviteResult,
@@ -41,6 +48,8 @@ const GENERIC_RESET_TOKEN_ERROR = 'Token inválido ou expirado';
 const UNDERAGE_MESSAGE = 'É necessário ter 18 anos ou mais para se cadastrar';
 const EMAIL_TAKEN_MESSAGE = 'E-mail já cadastrado';
 const GENERIC_INVITE_TOKEN_ERROR = 'Convite inválido ou expirado';
+/** Same text the old per-e-mail limit used — said alike for unknown e-mails (RN-02). */
+const LOGIN_BACKOFF_MESSAGE = 'Muitas tentativas para esta conta. Tente novamente em instantes.';
 
 /** How long the link in an invitation e-mail stays valid. A resend issues a fresh one. */
 export const INVITE_TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -65,7 +74,7 @@ function isWithinReuseGrace(row: RefreshTokenRow): boolean {
   );
 }
 
-type IdentifierLimitKind = 'login' | 'forgot' | 'availability' | 'invite';
+type IdentifierLimitKind = 'forgot' | 'availability' | 'invite';
 
 @Injectable()
 export class AuthService {
@@ -80,7 +89,12 @@ export class AuthService {
 
   async login(dto: LoginDto, req: Request, res: Response): Promise<LoginResult> {
     const email = dto.email.toLowerCase().trim();
-    await this.enforceIdentifierLimit('login', email);
+    // Backoff per (e-mail, IP), M-06: only failures count, so someone else's
+    // wrong guesses from another IP never lock the owner out. Checked before
+    // the lookup and counted on every generic 401 alike, so it behaves the
+    // same whether the account exists or not (RN-02).
+    const pair = loginBackoffPair(email, req.ip);
+    await this.assertLoginNotDelayed(pair);
 
     const user = await this.repo.findUserByEmail(email);
 
@@ -88,18 +102,18 @@ export class AuthService {
     // "unknown user" and "wrong password" are indistinguishable by timing.
     if (!user) {
       await this.password.verifyDummy(dto.password);
-      throw AppException.unauthorized(GENERIC_LOGIN_ERROR);
+      throw await this.loginFailed(pair);
     }
 
     const passwordOk = await this.password.verify(user.passwordHash, dto.password);
     if (!passwordOk || !user.isActive) {
-      throw AppException.unauthorized(GENERIC_LOGIN_ERROR);
+      throw await this.loginFailed(pair);
     }
 
     const memberships = await this.repo.findActiveMemberships(user.id);
     if (memberships.length === 0) {
       // No active org → same generic error; never leak the account exists.
-      throw AppException.unauthorized(GENERIC_LOGIN_ERROR);
+      throw await this.loginFailed(pair);
     }
 
     // GAP-02: a user with more than one active membership (staff invited
@@ -112,12 +126,12 @@ export class AuthService {
       if (!membership) {
         // Not a member of that org (or it doesn't exist) — same generic
         // error as bad credentials, never confirm/deny org membership.
-        throw AppException.unauthorized(GENERIC_LOGIN_ERROR);
+        throw await this.loginFailed(pair);
       }
     } else if (memberships.length === 1) {
       membership = memberships[0];
     } else {
-      await this.clearIdentifierLimit('login', email);
+      await this.clearLoginFailures(pair);
       return {
         requiresOrganizationSelection: true,
         organizations: memberships.map((m) => ({
@@ -128,7 +142,7 @@ export class AuthService {
       };
     }
 
-    await this.clearIdentifierLimit('login', email);
+    await this.clearLoginFailures(pair);
 
     return this.issueSession(
       {
@@ -480,14 +494,15 @@ export class AuthService {
 
   async resetPassword(dto: ResetPasswordDto, req: Request): Promise<{ message: string }> {
     const tokenHash = this.token.hashToken(dto.token);
+    const invalidToken = () =>
+      AppException.validation(GENERIC_RESET_TOKEN_ERROR, { token: GENERIC_RESET_TOKEN_ERROR });
+    // A made-up token must not cost an argon2 hash (~64 MiB, tens of ms).
+    if (!(await this.repo.isPasswordResetTokenUsable(tokenHash))) throw invalidToken();
     const passwordHash = await this.password.hash(dto.password);
 
+    // Still atomic: a concurrent reset with the same token may have won.
     const userId = await this.repo.applyPasswordReset(tokenHash, passwordHash);
-    if (!userId) {
-      throw AppException.validation(GENERIC_RESET_TOKEN_ERROR, {
-        token: GENERIC_RESET_TOKEN_ERROR,
-      });
-    }
+    if (!userId) throw invalidToken();
 
     recordAudit(req, {
       action: 'auth.password_reset',
@@ -729,6 +744,35 @@ export class AuthService {
     }
   }
 
+  /** 429 + Retry-After while the pair is waiting out its backoff; nothing is counted. */
+  private async assertLoginNotDelayed(pair: string): Promise<void> {
+    const waitMs = await this.redis.pttl(loginWaitKey(pair));
+    if (waitMs > 0) {
+      throw AppException.tooManyRequests(LOGIN_BACKOFF_MESSAGE, waitMs / 1000);
+    }
+  }
+
+  /**
+   * Counts a failed login of the pair (only ever after the credentials were
+   * checked) and, from the threshold on, makes it wait — longer each time.
+   * Returns the generic 401 for the caller to throw.
+   */
+  private async loginFailed(pair: string): Promise<AppException> {
+    const backoff = this.config.get<LoginBackoffConfig>('loginBackoff')!;
+    const failuresKey = loginFailuresKey(pair);
+    const failures = await this.redis.incr(failuresKey);
+    // Re-armed on every failure: the count resets a window after the LAST one.
+    await this.redis.expire(failuresKey, backoff.windowSeconds);
+    const waitSeconds = loginBackoffSeconds(failures, backoff);
+    if (waitSeconds > 0) await this.redis.set(loginWaitKey(pair), '1', 'EX', waitSeconds);
+    return AppException.unauthorized(GENERIC_LOGIN_ERROR);
+  }
+
+  /** A successful login clears its own pair only — other IPs keep their count. */
+  private async clearLoginFailures(pair: string): Promise<void> {
+    await this.redis.del(loginFailuresKey(pair), loginWaitKey(pair));
+  }
+
   private identifierLimitConfig(kind: IdentifierLimitKind): { limit: number; ttl: number } {
     if (kind === 'availability') {
       return {
@@ -742,10 +786,7 @@ export class AuthService {
     };
   }
 
-  private async clearIdentifierLimit(
-    kind: 'login' | 'forgot' | 'invite',
-    email: string,
-  ): Promise<void> {
+  private async clearIdentifierLimit(kind: 'forgot' | 'invite', email: string): Promise<void> {
     await this.redis.del(`${kind}:id:${email}`);
   }
 }

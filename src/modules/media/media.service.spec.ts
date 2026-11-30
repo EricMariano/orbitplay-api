@@ -9,7 +9,11 @@ import {
 import { AppException } from '../../shared/errors/app.exception';
 import type { QueuePort } from '../../shared/ports/queue.port';
 import type { StoragePort } from '../../shared/ports/storage.port';
-import { MAX_RECORDING_BYTES, MAX_RECORDINGS_PER_SESSION } from './dto/media.dto';
+import {
+  MAX_RECORDING_BYTES,
+  MAX_RECORDING_PART_BYTES,
+  MAX_RECORDINGS_PER_SESSION,
+} from './dto/media.dto';
 import { MediaService } from './media.service';
 import type { MediaRepository, PlayerSession } from './media.repository';
 import { buildRecordingStorageKey } from './storage-key';
@@ -72,6 +76,8 @@ describe('MediaService', () => {
     del: ReturnType<typeof vi.fn>;
     zrem: ReturnType<typeof vi.fn>;
     multi: ReturnType<typeof vi.fn>;
+    /** RESERVE_PART_SCRIPT: answers the upload's new total, or -1 past the cap. */
+    eval: ReturnType<typeof vi.fn>;
   };
   /** What the pending-uploads ZCARD answers inside `reservePendingUpload`'s MULTI. */
   let pendingUploads: number;
@@ -132,6 +138,7 @@ describe('MediaService', () => {
       del: vi.fn(),
       zrem: vi.fn().mockResolvedValue(1),
       multi: vi.fn(() => tx),
+      eval: vi.fn().mockResolvedValue(8 * 1024 * 1024),
     };
     queue = {
       ensureEnqueued: vi.fn().mockResolvedValue(undefined),
@@ -492,7 +499,13 @@ describe('MediaService', () => {
       });
 
       expect(out).toMatchObject({ uploadId: 'mpu-1', storageKey: key });
-      expect(storage.createUploadPartUrl).toHaveBeenCalledWith(key, 'mpu-1', 2, expect.any(Number));
+      expect(storage.createUploadPartUrl).toHaveBeenCalledWith(
+        key,
+        'mpu-1',
+        2,
+        8 * 1024 * 1024,
+        expect.any(Number),
+      );
       // A continuing upload is never counted against the cap again.
       expect(tx.zcard).not.toHaveBeenCalled();
       expect(storage.createMultipartUpload).not.toHaveBeenCalled();
@@ -542,6 +555,74 @@ describe('MediaService', () => {
         }),
       ).rejects.toMatchObject({ status: 422 });
       expect(tx.exec).not.toHaveBeenCalled();
+    });
+
+    describe('part sizes (M-03)', () => {
+      const continuing = (sizeBytes: number, partNumber = 2) => {
+        redis.get.mockResolvedValue(
+          JSON.stringify({
+            storageKey: buildRecordingStorageKey(ORG, SESSION, 'screen', OBJECT),
+            sessionId: SESSION,
+            userId: USER,
+            contentType: 'video/webm',
+            kind: 'screen',
+            organizationId: ORG,
+          }),
+        );
+        return service.createUploadUrl(USER, SESSION, {
+          contentType: 'video/webm',
+          sizeBytes,
+          partNumber,
+          uploadId: 'mpu-1',
+        });
+      };
+
+      beforeEach(() => repo.findSessionForPlayer.mockResolvedValue(makeSession()));
+
+      it('signs the part URL with the exact size and counts it for the upload', async () => {
+        await continuing(5_000_000, 3);
+
+        expect(redis.eval).toHaveBeenCalledWith(
+          expect.any(String),
+          1,
+          'recording-upload-parts:mpu-1',
+          3,
+          5_000_000,
+          MAX_RECORDING_BYTES,
+          expect.any(Number),
+        );
+        expect(storage.createUploadPartUrl).toHaveBeenCalledWith(
+          expect.any(String),
+          'mpu-1',
+          3,
+          5_000_000,
+          expect.any(Number),
+        );
+      });
+
+      it('refuses a part above MAX_RECORDING_PART_BYTES before starting anything', async () => {
+        await expect(
+          service.createUploadUrl(USER, SESSION, {
+            contentType: 'video/webm',
+            sizeBytes: MAX_RECORDING_PART_BYTES + 1,
+          }),
+        ).rejects.toMatchObject({
+          status: 422,
+          response: { fieldErrors: { sizeBytes: expect.any(String) } },
+        });
+        expect(storage.createMultipartUpload).not.toHaveBeenCalled();
+        expect(tx.exec).not.toHaveBeenCalled();
+      });
+
+      it('signs nothing when the part would take the upload past MAX_RECORDING_BYTES', async () => {
+        redis.eval.mockResolvedValue(-1);
+
+        await expect(continuing(1)).rejects.toMatchObject({
+          status: 422,
+          response: { fieldErrors: { sizeBytes: expect.any(String) } },
+        });
+        expect(storage.createUploadPartUrl).not.toHaveBeenCalled();
+      });
     });
   });
 

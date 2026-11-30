@@ -27,6 +27,22 @@ const validEnv = {
   CHAT_MESSAGE_THROTTLE_TTL: '10',
   CHAT_MESSAGE_THROTTLE_LIMIT: '10',
   BUILD_VALIDATE_CONCURRENCY: '1',
+  API_THROTTLE_TTL: '60',
+  API_THROTTLE_LIMIT: '300',
+  UPLOAD_URL_THROTTLE_TTL: '60',
+  UPLOAD_URL_THROTTLE_LIMIT: '60',
+  REPORT_EXPORT_THROTTLE_TTL: '60',
+  REPORT_EXPORT_THROTTLE_LIMIT: '5',
+  PLAY_THROTTLE_TTL: '60',
+  PLAY_THROTTLE_LIMIT: '240',
+  AUTH_REFRESH_THROTTLE_TTL: '60',
+  AUTH_REFRESH_THROTTLE_LIMIT: '20',
+  HEALTH_THROTTLE_TTL: '60',
+  HEALTH_THROTTLE_LIMIT: '600',
+  LOGIN_BACKOFF_THRESHOLD: '5',
+  LOGIN_BACKOFF_BASE_SECONDS: '2',
+  LOGIN_BACKOFF_MAX_SECONDS: '900',
+  LOGIN_BACKOFF_WINDOW_SECONDS: '3600',
 };
 
 describe('validateEnv', () => {
@@ -68,6 +84,40 @@ describe('validateEnv', () => {
     ).toThrowError(/JWT_ACCESS_SECRET/);
     expect(() => validateEnv({ ...validEnv, NODE_ENV: 'production', ...strong })).not.toThrow();
     expect(() => validateEnv({ ...validEnv, NODE_ENV: 'development' })).not.toThrow();
+  });
+
+  it('rejects the dev MinIO and Postgres credentials in production only', () => {
+    const prod = {
+      ...validEnv,
+      NODE_ENV: 'production',
+      JWT_ACCESS_SECRET: 'x'.repeat(40),
+      JWT_REFRESH_SECRET: 'y'.repeat(40),
+    };
+    expect(() => validateEnv({ ...prod, STORAGE_ACCESS_KEY: 'minioadmin' })).toThrowError(
+      /STORAGE_ACCESS_KEY/,
+    );
+    expect(() => validateEnv({ ...prod, STORAGE_SECRET_KEY: 'minioadmin' })).toThrowError(
+      /STORAGE_SECRET_KEY/,
+    );
+    expect(() =>
+      validateEnv({ ...prod, DATABASE_URL: 'postgres://orbitplay:orbitplay@db:5432/orbitplay' }),
+    ).toThrowError(/DATABASE_URL/);
+    expect(() =>
+      validateEnv({ ...prod, DATABASE_URL: 'postgres://orbitplay@db:5432/orbitplay' }),
+    ).toThrowError(/DATABASE_URL/);
+    expect(() =>
+      validateEnv({ ...prod, DATABASE_URL: 'postgres://orbitplay:s3cr3t-Pw@db:5432/orbitplay' }),
+    ).not.toThrow();
+
+    // Same values stay valid outside production (they are the documented dev setup).
+    expect(() =>
+      validateEnv({
+        ...validEnv,
+        STORAGE_ACCESS_KEY: 'minioadmin',
+        STORAGE_SECRET_KEY: 'minioadmin',
+        DATABASE_URL: 'postgres://orbitplay:orbitplay@localhost:5432/orbitplay',
+      }),
+    ).not.toThrow();
   });
 
   it('accepts a comma-separated WEB_ORIGIN list', () => {
@@ -114,6 +164,25 @@ describe('validateEnv', () => {
         expect(() => validateEnv({ ...validEnv, TRUST_PROXY: value })).toThrowError(/TRUST_PROXY/);
       },
     );
+  });
+
+  describe('LOGIN_BACKOFF_*', () => {
+    it('rejects a base delay above the cap', () => {
+      expect(() =>
+        validateEnv({
+          ...validEnv,
+          LOGIN_BACKOFF_BASE_SECONDS: '901',
+          LOGIN_BACKOFF_WINDOW_SECONDS: '3600',
+        }),
+      ).toThrowError(/LOGIN_BACKOFF_BASE_SECONDS/);
+    });
+
+    it('requires the failure window to outlast the longest wait', () => {
+      expect(() => validateEnv({ ...validEnv, LOGIN_BACKOFF_WINDOW_SECONDS: '900' })).toThrowError(
+        /LOGIN_BACKOFF_WINDOW_SECONDS/,
+      );
+      expect(() => validateEnv({ ...validEnv, LOGIN_BACKOFF_WINDOW_SECONDS: '901' })).not.toThrow();
+    });
   });
 
   // CFG-01 regression: every variable documented in .env.example is required.

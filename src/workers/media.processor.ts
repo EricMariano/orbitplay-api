@@ -14,6 +14,7 @@ import { MAX_RECORDING_DURATION_MS } from '../modules/media/dto/media.dto';
 import { extractedAudioKey, thumbnailKey } from '../modules/media/storage-key';
 import type { WorkerDeps } from './deps';
 import { extractAudioTrack, generateThumbnail, isSupportedVideoCodec, probeMedia } from './ffmpeg';
+import { workerLogger } from './logger';
 
 async function withTempDir<T>(prefix: string, fn: (dir: string) => Promise<T>): Promise<T> {
   const dir = await mkdtemp(join(tmpdir(), prefix));
@@ -80,8 +81,9 @@ async function requestSessionValidation(
       { sessionId: recording.sessionId },
     );
   } catch (err) {
-    console.warn(
-      `[worker] session.validate enqueue failed after recording ${recording.id}: ${String(err)}`,
+    workerLogger.warn(
+      { recordingId: recording.id, sessionId: recording.sessionId, err },
+      'session.validate enqueue failed after recording',
     );
   }
 }

@@ -20,6 +20,7 @@ import { heartbeatKey } from '../modules/participations/heartbeat.store';
 import { isUuid } from '../shared/util/uuid';
 import type { WorkerDeps } from './deps';
 import { processSessionValidate } from './session.processor';
+import { workerLogger } from './logger';
 
 /** Open-ended session statuses (mirrors `ParticipationsRepository`'s own list). */
 const OPEN_SESSION_STATUSES = ['starting', 'recording', 'paused'] as const;
@@ -192,7 +193,7 @@ async function reconcileUnvalidatedSessions(deps: WorkerDeps, cutoff: Date): Pro
         try {
           await processSessionValidate(deps, id);
         } catch (err) {
-          console.error(`[reconcile] session.validate failed for ${id}: ${String(err)}`);
+          workerLogger.error({ sessionId: id, err }, 'reconcile: session.validate failed');
         }
       }
     },
@@ -328,7 +329,7 @@ async function purgeExpiredRows(deps: WorkerDeps): Promise<void> {
     try {
       await purgeInBatches(deleteBatch);
     } catch (err) {
-      console.error(`[reconcile] purge of ${table} failed: ${String(err)}`);
+      workerLogger.error({ table, err }, 'reconcile: purge failed');
     }
   }
 }

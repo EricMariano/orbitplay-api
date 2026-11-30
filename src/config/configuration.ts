@@ -77,6 +77,24 @@ export function buildConfig(env: Env) {
       availabilityTtl: env.AUTH_AVAILABILITY_THROTTLE_TTL,
       availabilityLimit: env.AUTH_AVAILABILITY_THROTTLE_LIMIT,
     },
+    /** Global throttle and its stricter per-route tiers (ttl in seconds). */
+    rateLimit: {
+      global: { ttl: env.API_THROTTLE_TTL, limit: env.API_THROTTLE_LIMIT },
+      tiers: {
+        upload: { ttl: env.UPLOAD_URL_THROTTLE_TTL, limit: env.UPLOAD_URL_THROTTLE_LIMIT },
+        export: { ttl: env.REPORT_EXPORT_THROTTLE_TTL, limit: env.REPORT_EXPORT_THROTTLE_LIMIT },
+        play: { ttl: env.PLAY_THROTTLE_TTL, limit: env.PLAY_THROTTLE_LIMIT },
+        refresh: { ttl: env.AUTH_REFRESH_THROTTLE_TTL, limit: env.AUTH_REFRESH_THROTTLE_LIMIT },
+        health: { ttl: env.HEALTH_THROTTLE_TTL, limit: env.HEALTH_THROTTLE_LIMIT },
+      },
+    },
+    /** Progressive delay after failed logins, per (e-mail, IP) pair (seconds). */
+    loginBackoff: {
+      threshold: env.LOGIN_BACKOFF_THRESHOLD,
+      baseSeconds: env.LOGIN_BACKOFF_BASE_SECONDS,
+      maxSeconds: env.LOGIN_BACKOFF_MAX_SECONDS,
+      windowSeconds: env.LOGIN_BACKOFF_WINDOW_SECONDS,
+    },
     auth: {
       passwordResetTtl: env.PASSWORD_RESET_TTL,
       passwordResetTtlMs: durationToMs(env.PASSWORD_RESET_TTL),

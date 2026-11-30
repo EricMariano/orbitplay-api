@@ -82,7 +82,62 @@ describe('inspectWebBuild', () => {
     for (let i = 0; i < WEB_BUILD_MAX_FILES; i++) files[`f${i}.js`] = '';
     expect(inspectWebBuild(zip(files))).toMatchObject({ ok: false });
   });
+
+  // GHSA-px8p-9vwx-vf98: fflate < 0.8.3 loops forever on this, freezing the worker.
+  it('rejects a ZIP64 entry that declares a 0xFFFFFFFF size without the ZIP64 extra field', () => {
+    expect(inspectWebBuild(zip64WithoutExtraField())).toMatchObject({ ok: false });
+  });
 });
+
+/**
+ * One stored `index.html` in a ZIP64 archive whose central-directory entry says
+ * "the real size is in the ZIP64 extra field" (compressed size 0xFFFFFFFF)
+ * but carries no extra field at all.
+ */
+function zip64WithoutExtraField(): Uint8Array {
+  const name = strToU8('index.html');
+  const body = strToU8('<html>');
+  const local = 30 + name.length + body.length;
+  const central = 46 + name.length;
+  const out = new Uint8Array(local + central + 56 + 20 + 22);
+  const v = new DataView(out.buffer);
+  let o = 0;
+  // local file header + data
+  v.setUint32(o, 0x04034b50, true);
+  v.setUint32(o + 18, body.length, true);
+  v.setUint32(o + 22, body.length, true);
+  v.setUint16(o + 26, name.length, true);
+  out.set(name, o + 30);
+  out.set(body, o + 30 + name.length);
+  o += local;
+  // central directory entry: compressed size 0xFFFFFFFF, extra field length 0
+  v.setUint32(o, 0x02014b50, true);
+  v.setUint32(o + 20, 0xffffffff, true);
+  v.setUint32(o + 24, body.length, true);
+  v.setUint16(o + 28, name.length, true);
+  out.set(name, o + 46);
+  o += central;
+  // ZIP64 end-of-central-directory record: 1 entry, directory right after the file
+  const zip64Eocd = o;
+  v.setUint32(o, 0x06064b50, true);
+  v.setBigUint64(o + 4, 44n, true);
+  v.setBigUint64(o + 24, 1n, true);
+  v.setBigUint64(o + 32, 1n, true);
+  v.setBigUint64(o + 40, BigInt(central), true);
+  v.setBigUint64(o + 48, BigInt(local), true);
+  o += 56;
+  // ZIP64 locator, then the classic EOCD pointing at it (0xFFFF / 0xFFFFFFFF)
+  v.setUint32(o, 0x07064b50, true);
+  v.setBigUint64(o + 8, BigInt(zip64Eocd), true);
+  v.setUint32(o + 16, 1, true);
+  o += 20;
+  v.setUint32(o, 0x06054b50, true);
+  v.setUint16(o + 8, 0xffff, true);
+  v.setUint16(o + 10, 0xffff, true);
+  v.setUint32(o + 12, 0xffffffff, true);
+  v.setUint32(o + 16, 0xffffffff, true);
+  return out;
+}
 
 describe('readZipTail', () => {
   it('keeps only the end of the stream, and inspecting it matches inspecting the whole zip', async () => {

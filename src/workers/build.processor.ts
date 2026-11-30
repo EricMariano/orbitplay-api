@@ -19,6 +19,7 @@ import type { StorageObjectMeta } from '../shared/ports/storage.port';
 import type { WorkerDeps } from './deps';
 
 type BuildStepKey = 'checksum' | 'malware_scan' | 'metadata';
+import { workerLogger } from './logger';
 
 const HEAD_BYTES = 8;
 
@@ -141,7 +142,7 @@ export async function processBuildValidate(
   if (build.platform === 'web' && ext === 'zip') {
     const planned = await planWebBuild(deps, validatedKey, meta.sizeBytes);
     if (!planned.ok) {
-      console.warn(`[worker] build ${buildId}: web build rejected (${planned.code})`);
+      workerLogger.warn({ buildId, code: planned.code }, 'web build rejected');
       await fail(deps, buildId, 'metadata', planned.reason);
       return;
     }
@@ -308,16 +309,16 @@ async function publishWebBuild(
         deps.storage.putObjectStream(prefix + path, body, contentTypeFor(path)),
     });
   } catch (err) {
-    console.error(`[worker] build ${build.id}: web build publish failed: ${String(err)}`);
+    workerLogger.error({ buildId: build.id, err }, 'web build publish failed');
     outcome = webBuildFailure('WEB_BUILD_PUBLISH_FAILED');
   }
   if (outcome.ok) return true;
 
-  console.warn(`[worker] build ${build.id}: web build rejected (${outcome.code})`);
+  workerLogger.warn({ buildId: build.id, code: outcome.code }, 'web build rejected');
   await deps.storage
     .removePrefix(prefix)
     .catch((err: unknown) =>
-      console.error(`[worker] build ${build.id}: cleanup of ${prefix} failed: ${String(err)}`),
+      workerLogger.error({ buildId: build.id, prefix, err }, 'web build cleanup failed'),
     );
   await fail(deps, build.id, 'metadata', outcome.reason);
   return false;
