@@ -102,4 +102,38 @@ describe('TokenService', () => {
     await expect(tokens.verifyRefreshToken(forged)).rejects.toThrow();
     await expect(tokens.verifyRefreshToken(expired)).rejects.toThrow(/expired/);
   });
+
+  it('signs both kinds of token with HS256', async () => {
+    const access = await tokens.signAccessToken({
+      sub: USER,
+      org: ORG,
+      role: 'owner',
+      email: 'a@b.dev',
+    });
+    const { token: refresh } = await tokens.createRefreshToken({
+      userId: USER,
+      organizationId: ORG,
+    });
+
+    for (const token of [access, refresh]) {
+      expect(jwt.decode(token, { complete: true })?.header.alg).toBe('HS256');
+    }
+  });
+
+  it('refuses another algorithm, even with the right secret, and unsigned tokens', async () => {
+    const claims = { sub: USER, org: ORG, familyId: 'f', tokenId: 't' };
+    const hs512 = await jwt.signAsync(claims, {
+      secret: REFRESH_SECRET,
+      algorithm: 'HS512',
+      expiresIn: '1h',
+    });
+    const base64Url = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url');
+    const unsigned = `${base64Url({ alg: 'none', typ: 'JWT' })}.${base64Url({
+      ...claims,
+      exp: Math.floor(Date.now() / 1000) + 3600,
+    })}.`;
+
+    await expect(tokens.verifyRefreshToken(hs512)).rejects.toThrow();
+    await expect(tokens.verifyRefreshToken(unsigned)).rejects.toThrow();
+  });
 });
