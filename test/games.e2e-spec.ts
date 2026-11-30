@@ -270,6 +270,22 @@ describe('Games (e2e)', () => {
     expect(rows[0].c).toBe(1);
   });
 
+  // B-08: the key goes into a Redis key kept for 24h — bounded format only.
+  it('422s a malformed Idempotency-Key without creating anything', async () => {
+    const slug = `idem-bad-${randomUUID().slice(-12)}`;
+    const res = await request(app.getHttpServer())
+      .post('/games')
+      .set('Authorization', `Bearer ${studioToken}`)
+      .set('Idempotency-Key', 'x'.repeat(5000))
+      .send({ title: 'Idem Bad', slug });
+
+    expect(res.status).toBe(422);
+    expect(res.body.code).toBe('VALIDATION_ERROR');
+    expect(res.body.fieldErrors?.['Idempotency-Key']).toBeTypeOf('string');
+    const rows = await sql`SELECT count(*)::int AS c FROM games WHERE slug = ${slug}`;
+    expect(rows[0].c).toBe(0);
+  });
+
   it('filters GET /games by q and status and always returns GameMetrics', async () => {
     const byStatus = await request(app.getHttpServer())
       .get('/games')
