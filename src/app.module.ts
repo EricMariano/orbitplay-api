@@ -6,6 +6,7 @@ import { ZodValidationPipe } from 'nestjs-zod';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { loadConfiguration } from './config/configuration';
 import { validateEnv } from './config/env.schema';
+import { LOG_REDACT_PATHS, serializeRequest } from './config/log-redaction';
 import { resolveRequestId } from './config/request-id';
 import { DatabaseModule } from './infra/database/database.module';
 import { FakesModule } from './infra/fakes/fakes.module';
@@ -65,9 +66,9 @@ import { PlayerModule } from './modules/player/player.module';
             res.setHeader('x-request-id', id);
             return id;
           },
-          // The response's Set-Cookie carries the raw refresh token (login,
-          // signup, refresh) — as sensitive as the request's Cookie header.
-          redact: ['req.headers.authorization', 'req.headers.cookie', 'res.headers["set-cookie"]'],
+          // Credential headers and the play token in the URL (see log-redaction).
+          redact: LOG_REDACT_PATHS,
+          serializers: { req: serializeRequest },
           transport: config.get<boolean>('isProduction')
             ? undefined
             : { target: 'pino-pretty', options: { singleLine: true } },
