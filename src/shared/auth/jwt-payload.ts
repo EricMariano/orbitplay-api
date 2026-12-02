@@ -7,12 +7,15 @@ import type { RoleValue } from './roles';
  */
 export const JWT_ALGORITHM = 'HS256' as const;
 
-/** Claims carried by the short-lived access token. */
+/**
+ * Claims carried by the short-lived access token. No PII on purpose: a JWT is
+ * only base64, so anything here is readable wherever the header gets logged.
+ * The e-mail comes from the database (GET /auth/me).
+ */
 export interface AccessTokenPayload {
   sub: string; // user id
   org: string; // active organization id
   role: RoleValue; // role on the active membership
-  email: string;
 }
 
 /** Claims carried by the refresh token (rotation family metadata). */

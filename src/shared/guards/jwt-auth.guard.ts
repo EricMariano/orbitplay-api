@@ -44,7 +44,6 @@ export class JwtAuthGuard implements CanActivate {
         userId: payload.sub,
         organizationId: payload.org,
         role: payload.role,
-        email: payload.email,
       };
       return true;
     } catch {

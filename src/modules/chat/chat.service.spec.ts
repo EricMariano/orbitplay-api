@@ -19,7 +19,6 @@ const studio: AuthUser = {
   userId: 'user-studio',
   organizationId: OWNER_ORG,
   role: 'studio',
-  email: 'studio@orbitplay.dev',
 };
 
 const rival: AuthUser = { ...studio, userId: 'user-rival', organizationId: 'org-rival' };
