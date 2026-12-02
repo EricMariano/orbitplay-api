@@ -160,10 +160,14 @@ describe('Builds — M6 (e2e)', () => {
 
     workerDeps = await createWorkerDeps();
     worker = new Worker(MAIN_QUEUE, (job) => handleJob(job, workerDeps), {
-      connection: redisConnectionOptions(process.env.REDIS_URL ?? 'redis://localhost:6379'),
+      connection: redisConnectionOptions(
+        process.env.REDIS_URL ?? 'redis://:orbitplay-dev-redis@localhost:6379',
+      ),
     });
     buildWorker = new Worker(BUILD_QUEUE, (job) => handleJob(job, workerDeps), {
-      connection: redisConnectionOptions(process.env.REDIS_URL ?? 'redis://localhost:6379'),
+      connection: redisConnectionOptions(
+        process.env.REDIS_URL ?? 'redis://:orbitplay-dev-redis@localhost:6379',
+      ),
     });
     await worker.waitUntilReady();
     await buildWorker.waitUntilReady();
