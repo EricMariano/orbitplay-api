@@ -7,6 +7,7 @@ import type { NotificationPort } from '../../shared/ports/notification.port';
 import { Role } from '../../shared/auth/roles';
 import type { AuthService } from '../auth/auth.service';
 import type { PasswordService } from '../auth/password.service';
+import type { TokenRevocationService } from '../auth/token-revocation.service';
 import {
   InviteEmailUnavailableError,
   LastOwnerError,
@@ -15,6 +16,13 @@ import {
   type OrgsRepository,
 } from './orgs.repository';
 import { OrgsService } from './orgs.service';
+
+/** A no-op revocation service for specs that don't assert on it. */
+function stubRevocation(): TokenRevocationService {
+  return {
+    revokeUserTokens: vi.fn().mockResolvedValue(undefined),
+  } as unknown as TokenRevocationService;
+}
 
 const ORG = '01920000-0000-7000-8000-0000000000a1';
 const INVITED_USER = '01920000-0000-7000-8000-0000000000c9';
@@ -88,6 +96,7 @@ describe('OrgsService inviteMember', () => {
       password as unknown as PasswordService,
       config as unknown as ConfigService,
       auth as unknown as AuthService,
+      stubRevocation(),
       mail as unknown as NotificationPort,
     );
     req = {} as Request;
@@ -302,6 +311,7 @@ describe('OrgsService changeMemberRole', () => {
     findById: ReturnType<typeof vi.fn>;
     changeMemberRole: ReturnType<typeof vi.fn>;
   };
+  let revocation: { revokeUserTokens: ReturnType<typeof vi.fn> };
   let service: OrgsService;
   let req: Request;
 
@@ -321,12 +331,14 @@ describe('OrgsService changeMemberRole', () => {
         }),
       ),
     };
+    revocation = { revokeUserTokens: vi.fn().mockResolvedValue(undefined) };
 
     service = new OrgsService(
       repo as unknown as OrgsRepository,
       { hash: vi.fn() } as unknown as PasswordService,
       { get: vi.fn() } as unknown as ConfigService,
       { triggerPasswordReset: vi.fn() } as unknown as AuthService,
+      revocation as unknown as TokenRevocationService,
       { sendEmail: vi.fn() } as unknown as NotificationPort,
     );
     req = {} as Request;
@@ -341,6 +353,21 @@ describe('OrgsService changeMemberRole', () => {
       userId: TARGET,
       role: 'admin',
     });
+  });
+
+  // B-02: the role rides in the access token, so a role change must revoke
+  // the member's existing tokens — otherwise the old role lingers until expiry.
+  it('revokes the target access tokens after a role change', async () => {
+    await service.changeMemberRole(ORG, TARGET, { role: 'admin', confirm: true }, req);
+    expect(revocation.revokeUserTokens).toHaveBeenCalledWith(TARGET);
+  });
+
+  it('does not revoke when the change is refused', async () => {
+    repo.changeMemberRole.mockResolvedValue(null);
+    await expect(
+      service.changeMemberRole(ORG, TARGET, { role: 'admin', confirm: true }, req),
+    ).rejects.toMatchObject({ status: 404 });
+    expect(revocation.revokeUserTokens).not.toHaveBeenCalled();
   });
 
   it('maps the last-owner rule to a 409 conflict (RN-03)', async () => {
@@ -388,6 +415,7 @@ describe('OrgsService changeMemberStatus', () => {
   const CALLER = '01920000-0000-7000-8000-0000000000c6';
 
   let repo: { changeMemberStatus: ReturnType<typeof vi.fn> };
+  let revocation: { revokeUserTokens: ReturnType<typeof vi.fn> };
   let service: OrgsService;
   let req: Request;
 
@@ -406,12 +434,14 @@ describe('OrgsService changeMemberStatus', () => {
         }),
       ),
     };
+    revocation = { revokeUserTokens: vi.fn().mockResolvedValue(undefined) };
 
     service = new OrgsService(
       repo as unknown as OrgsRepository,
       { hash: vi.fn() } as unknown as PasswordService,
       { get: vi.fn() } as unknown as ConfigService,
       { triggerPasswordReset: vi.fn() } as unknown as AuthService,
+      revocation as unknown as TokenRevocationService,
       { sendEmail: vi.fn() } as unknown as NotificationPort,
     );
     req = {} as Request;
@@ -434,6 +464,31 @@ describe('OrgsService changeMemberStatus', () => {
       status: 'disabled',
       callerRole: Role.OWNER,
     });
+  });
+
+  // B-02: disabling drops the member at once; re-activating has no live token.
+  it('revokes the target access tokens when disabling', async () => {
+    await service.changeMemberStatus(
+      ORG,
+      CALLER,
+      Role.OWNER,
+      TARGET,
+      { status: 'disabled', confirm: true },
+      req,
+    );
+    expect(revocation.revokeUserTokens).toHaveBeenCalledWith(TARGET);
+  });
+
+  it('does not revoke when re-activating a member', async () => {
+    await service.changeMemberStatus(
+      ORG,
+      CALLER,
+      Role.OWNER,
+      TARGET,
+      { status: 'active', confirm: true },
+      req,
+    );
+    expect(revocation.revokeUserTokens).not.toHaveBeenCalled();
   });
 
   it('refuses to let a caller change their own status: 403', async () => {
@@ -540,6 +595,7 @@ describe('OrgsService removeMember', () => {
   const CALLER = '01920000-0000-7000-8000-0000000000c7';
 
   let repo: { removeMember: ReturnType<typeof vi.fn> };
+  let revocation: { revokeUserTokens: ReturnType<typeof vi.fn> };
   let service: OrgsService;
   let req: Request;
 
@@ -547,12 +603,14 @@ describe('OrgsService removeMember', () => {
     repo = {
       removeMember: vi.fn().mockResolvedValue({ previousStatus: 'active' }),
     };
+    revocation = { revokeUserTokens: vi.fn().mockResolvedValue(undefined) };
 
     service = new OrgsService(
       repo as unknown as OrgsRepository,
       { hash: vi.fn() } as unknown as PasswordService,
       { get: vi.fn() } as unknown as ConfigService,
       { triggerPasswordReset: vi.fn() } as unknown as AuthService,
+      revocation as unknown as TokenRevocationService,
       { sendEmail: vi.fn() } as unknown as NotificationPort,
     );
     req = {} as Request;
@@ -561,6 +619,20 @@ describe('OrgsService removeMember', () => {
   it('removes the member', async () => {
     await service.removeMember(ORG, CALLER, Role.OWNER, TARGET, req);
     expect(repo.removeMember).toHaveBeenCalledWith(ORG, TARGET, Role.OWNER);
+  });
+
+  // B-02: a removed member's access token must die with the removal.
+  it('revokes the removed member access tokens', async () => {
+    await service.removeMember(ORG, CALLER, Role.OWNER, TARGET, req);
+    expect(revocation.revokeUserTokens).toHaveBeenCalledWith(TARGET);
+  });
+
+  it('does not revoke when the removal is refused', async () => {
+    repo.removeMember.mockResolvedValue(null);
+    await expect(service.removeMember(ORG, CALLER, Role.OWNER, TARGET, req)).rejects.toMatchObject({
+      status: 404,
+    });
+    expect(revocation.revokeUserTokens).not.toHaveBeenCalled();
   });
 
   it('refuses to let a caller remove themselves: 403', async () => {
@@ -643,6 +715,7 @@ describe('OrgsService triggerMemberPasswordReset', () => {
       { hash: vi.fn() } as unknown as PasswordService,
       { get: vi.fn() } as unknown as ConfigService,
       auth as unknown as AuthService,
+      stubRevocation(),
       { sendEmail: vi.fn() } as unknown as NotificationPort,
     );
     req = {} as Request;
@@ -758,6 +831,7 @@ describe('OrgsService resendInvite', () => {
       { hash: vi.fn() } as unknown as PasswordService,
       { get: vi.fn().mockReturnValue('http://localhost:5173') } as unknown as ConfigService,
       auth as unknown as AuthService,
+      stubRevocation(),
       mail as unknown as NotificationPort,
     );
     req = {} as Request;

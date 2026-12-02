@@ -9,6 +9,7 @@ import { Role, type RoleValue } from '../../shared/auth/roles';
 import type { Page } from '../../shared/pagination/pagination';
 import { AuthService } from '../auth/auth.service';
 import { PasswordService } from '../auth/password.service';
+import { TokenRevocationService } from '../auth/token-revocation.service';
 import type { OrganizationRow } from '../../infra/database/schema/organizations';
 import type {
   ChangeRoleInput,
@@ -45,6 +46,7 @@ export class OrgsService {
     private readonly password: PasswordService,
     private readonly config: ConfigService,
     private readonly auth: AuthService,
+    private readonly revocation: TokenRevocationService,
     @Inject(NOTIFICATION_PORT) private readonly mail: NotificationPort,
   ) {}
 
@@ -263,6 +265,11 @@ export class OrgsService {
 
     if (!result) throw AppException.notFound('Membro não encontrado');
 
+    // B-02: the role lives in the access token (RN-03). Revoke the member's
+    // tokens so an old one can no longer assert the old role — they get a new
+    // token with the new role on their next refresh/login.
+    await this.revocation.revokeUserTokens(targetUserId);
+
     const view: MemberView = {
       userId: result.member.userId,
       email: result.member.email,
@@ -324,6 +331,13 @@ export class OrgsService {
 
     if (!result) throw AppException.notFound('Membro não encontrado');
 
+    // B-02: disabling a member must drop them at once — kill the access tokens
+    // they already hold, not just the refresh family. Re-activating needs no
+    // revocation (a disabled member had no live token to invalidate).
+    if (dto.status === 'disabled') {
+      await this.revocation.revokeUserTokens(targetUserId);
+    }
+
     const view: MemberView = {
       userId: result.member.userId,
       email: result.member.email,
@@ -379,6 +393,10 @@ export class OrgsService {
     }
 
     if (!result) throw AppException.notFound('Membro não encontrado');
+
+    // B-02: a removed member keeps a valid access token until it expires —
+    // revoke it so the removal takes effect immediately, not minutes later.
+    await this.revocation.revokeUserTokens(targetUserId);
 
     recordAudit(req, {
       action: 'org.member_removed',

@@ -7,6 +7,7 @@ import { AppException } from '../errors/app.exception';
 import { IS_PUBLIC_KEY } from '../decorators/public.decorator';
 import { JWT_ALGORITHM, type AccessTokenPayload } from '../auth/jwt-payload';
 import type { AuthUser } from '../auth/roles';
+import { TokenRevocationService } from '../../modules/auth/token-revocation.service';
 
 /**
  * Global authentication guard. Verifies the Bearer access token and attaches
@@ -18,6 +19,7 @@ export class JwtAuthGuard implements CanActivate {
     private readonly jwt: JwtService,
     private readonly config: ConfigService,
     private readonly reflector: Reflector,
+    private readonly revocation: TokenRevocationService,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -35,21 +37,30 @@ export class JwtAuthGuard implements CanActivate {
     const token = this.extractToken(request);
     if (!token) throw AppException.unauthorized();
 
+    let payload: AccessTokenPayload;
     try {
-      const payload = await this.jwt.verifyAsync<AccessTokenPayload>(token, {
+      payload = await this.jwt.verifyAsync<AccessTokenPayload>(token, {
         secret: this.config.get<string>('jwt.accessSecret'),
         algorithms: [JWT_ALGORITHM],
       });
-      request.user = {
-        userId: payload.sub,
-        organizationId: payload.org,
-        role: payload.role,
-        email: payload.email,
-      };
-      return true;
     } catch {
       throw AppException.unauthorized('Sessão inválida ou expirada');
     }
+
+    // B-02: an access token stays valid until it expires, so disabling a
+    // member, changing their role or resetting their password must also kill
+    // tokens already issued. The denylist throws 401 for a token minted at or
+    // before the user's revocation instant (and when Redis is down — fail
+    // closed). `iatMs` is the token's own millisecond issue time.
+    await this.revocation.assertNotRevoked(payload.sub, payload.iatMs);
+
+    request.user = {
+      userId: payload.sub,
+      organizationId: payload.org,
+      role: payload.role,
+      email: payload.email,
+    };
+    return true;
   }
 
   private extractToken(request: Request): string | null {

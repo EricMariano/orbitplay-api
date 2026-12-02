@@ -39,6 +39,7 @@ import type {
 } from './dto/auth.dto';
 import { AuthRepository, EmailAlreadyTakenError, type PendingInvite } from './auth.repository';
 import { PasswordService } from './password.service';
+import { TokenRevocationService } from './token-revocation.service';
 import { TokenService } from './token.service';
 
 const REFRESH_COOKIE = 'refresh_token';
@@ -82,6 +83,7 @@ export class AuthService {
     private readonly repo: AuthRepository,
     private readonly password: PasswordService,
     private readonly token: TokenService,
+    private readonly revocation: TokenRevocationService,
     private readonly config: ConfigService,
     @Inject(REDIS_CLIENT) private readonly redis: Redis,
     @Inject(NOTIFICATION_PORT) private readonly mail: NotificationPort,
@@ -503,6 +505,11 @@ export class AuthService {
     // Still atomic: a concurrent reset with the same token may have won.
     const userId = await this.repo.applyPasswordReset(tokenHash, passwordHash);
     if (!userId) throw invalidToken();
+
+    // B-02: revoke access tokens already issued, not just the refresh family —
+    // a stale access token would otherwise keep the session alive after a
+    // password reset (e.g. an account recovered from compromise).
+    await this.revocation.revokeUserTokens(userId);
 
     recordAudit(req, {
       action: 'auth.password_reset',

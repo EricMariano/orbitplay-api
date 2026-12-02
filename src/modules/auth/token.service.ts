@@ -29,8 +29,14 @@ export class TokenService {
     private readonly config: ConfigService,
   ) {}
 
-  signAccessToken(payload: AccessTokenPayload): Promise<string> {
-    return this.jwt.signAsync(payload, {
+  /**
+   * Signs an access token, stamping the millisecond issue time (`iatMs`) the
+   * revocation denylist needs (B-02). The caller passes the identity claims;
+   * `iatMs` is set here so every issued token carries it.
+   */
+  signAccessToken(payload: Omit<AccessTokenPayload, 'iatMs'>): Promise<string> {
+    const full: AccessTokenPayload = { ...payload, iatMs: Date.now() };
+    return this.jwt.signAsync(full, {
       secret: this.config.get<string>('jwt.accessSecret'),
       algorithm: JWT_ALGORITHM,
       // Config holds a duration string like "15m"; jsonwebtoken/ms parses it at

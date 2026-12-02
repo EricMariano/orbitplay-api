@@ -9,7 +9,16 @@ import type { NotificationPort } from '../../shared/ports/notification.port';
 import { AuthRepository, EmailAlreadyTakenError, type PendingInvite } from './auth.repository';
 import { AuthService, INVITE_TOKEN_TTL_MS, REFRESH_REUSE_GRACE_MS } from './auth.service';
 import type { PasswordService } from './password.service';
+import type { TokenRevocationService } from './token-revocation.service';
 import type { TokenService } from './token.service';
+
+/** A no-op revocation service for the specs that don't assert on it. */
+function stubRevocation(): TokenRevocationService {
+  return {
+    revokeUserTokens: vi.fn().mockResolvedValue(undefined),
+    assertNotRevoked: vi.fn().mockResolvedValue(undefined),
+  } as unknown as TokenRevocationService;
+}
 
 const USER_ID = '01920000-0000-7000-8000-0000000000c3';
 const ORG_ID = '01920000-0000-7000-8000-0000000000a9';
@@ -108,6 +117,7 @@ describe('AuthService login', () => {
       repo as unknown as AuthRepository,
       password as unknown as PasswordService,
       token as unknown as TokenService,
+      stubRevocation(),
       config as unknown as ConfigService,
       redis as unknown as Redis,
       { sendEmail: vi.fn() } as unknown as NotificationPort,
@@ -294,6 +304,7 @@ describe('AuthService login backoff per (e-mail, IP) — M-06', () => {
       repo as unknown as AuthRepository,
       password as unknown as PasswordService,
       token as unknown as TokenService,
+      stubRevocation(),
       config as unknown as ConfigService,
       redis as unknown as Redis,
       { sendEmail: vi.fn() } as unknown as NotificationPort,
@@ -477,6 +488,7 @@ describe('AuthService refresh (rotation + reuse grace window)', () => {
       repo as unknown as AuthRepository,
       {} as unknown as PasswordService,
       token as unknown as TokenService,
+      stubRevocation(),
       config as unknown as ConfigService,
       {} as unknown as Redis,
       { sendEmail: vi.fn() } as unknown as NotificationPort,
@@ -610,6 +622,7 @@ describe('AuthService password reset', () => {
     del: ReturnType<typeof vi.fn>;
   };
   let mail: { sendEmail: ReturnType<typeof vi.fn> };
+  let revocation: { revokeUserTokens: ReturnType<typeof vi.fn> };
   let service: AuthService;
   let req: Request;
 
@@ -624,6 +637,7 @@ describe('AuthService password reset', () => {
       createStudioAccount: vi.fn(),
       insertRefreshToken: vi.fn().mockResolvedValue(undefined),
     };
+    revocation = { revokeUserTokens: vi.fn().mockResolvedValue(undefined) };
     password = {
       hash: vi.fn().mockResolvedValue('new-argon2-hash'),
       verify: vi.fn(),
@@ -664,6 +678,7 @@ describe('AuthService password reset', () => {
       repo as unknown as AuthRepository,
       password as unknown as PasswordService,
       token as unknown as TokenService,
+      revocation as unknown as TokenRevocationService,
       config as unknown as ConfigService,
       redis as unknown as Redis,
       mail as unknown as NotificationPort,
@@ -754,6 +769,8 @@ describe('AuthService password reset', () => {
 
     expect(result.message).toBe('Senha redefinida com sucesso.');
     expect(repo.applyPasswordReset).toHaveBeenCalledWith('hash:good-token', 'new-argon2-hash');
+    // B-02: the access tokens already issued are revoked too, not just refresh.
+    expect(revocation.revokeUserTokens).toHaveBeenCalledWith(USER_ID);
     const drafts = drainAuditDrafts(req);
     expect(drafts).toHaveLength(1);
     expect(drafts[0]).toMatchObject({
@@ -837,6 +854,7 @@ describe('AuthService signupStudio', () => {
       repo as unknown as AuthRepository,
       password as unknown as PasswordService,
       token as unknown as TokenService,
+      stubRevocation(),
       config as unknown as ConfigService,
       redis as unknown as Redis,
       mail as unknown as NotificationPort,
@@ -971,6 +989,7 @@ describe('AuthService signupPlayer', () => {
       repo as unknown as AuthRepository,
       password as unknown as PasswordService,
       token as unknown as TokenService,
+      stubRevocation(),
       config as unknown as ConfigService,
       redis as unknown as Redis,
       mail as unknown as NotificationPort,
@@ -1064,6 +1083,7 @@ describe('AuthService checkSignupAvailability', () => {
       repo as unknown as AuthRepository,
       {} as unknown as PasswordService,
       {} as unknown as TokenService,
+      stubRevocation(),
       config as unknown as ConfigService,
       redis as unknown as Redis,
       { sendEmail: vi.fn() } as unknown as NotificationPort,
@@ -1162,6 +1182,7 @@ describe('AuthService invites (explicit acceptance)', () => {
       repo as unknown as AuthRepository,
       password as unknown as PasswordService,
       { hashToken: vi.fn((raw: string) => `hash:${raw}`) } as unknown as TokenService,
+      stubRevocation(),
       config as unknown as ConfigService,
       redis as unknown as Redis,
       { sendEmail: vi.fn() } as unknown as NotificationPort,

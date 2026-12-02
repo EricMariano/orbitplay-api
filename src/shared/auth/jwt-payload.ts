@@ -13,6 +13,13 @@ export interface AccessTokenPayload {
   org: string; // active organization id
   role: RoleValue; // role on the active membership
   email: string;
+  /**
+   * Issue time in MILLISECONDS (B-02). The standard `iat` is whole seconds, so
+   * a token minted in the same second it was revoked is indistinguishable from
+   * one minted before. This millisecond stamp lets the revocation denylist
+   * tell a brand-new login apart from a token issued just before the revoke.
+   */
+  iatMs: number;
 }
 
 /** Claims carried by the refresh token (rotation family metadata). */
