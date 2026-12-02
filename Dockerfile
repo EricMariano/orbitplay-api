@@ -1,5 +1,3 @@
-# syntax=docker/dockerfile:1.7
-#
 # OrbitPlay API + worker image (I-01). Two runnable targets from one build:
 #
 #   docker build --target api    -t orbitplay-api .
@@ -26,7 +24,7 @@ WORKDIR /app
 # --- build: every dependency, compile TypeScript to dist/ ---
 FROM base AS build
 COPY package.json pnpm-lock.yaml ./
-RUN --mount=type=cache,id=pnpm,target=/pnpm/store pnpm install --frozen-lockfile
+RUN pnpm install --frozen-lockfile
 COPY tsconfig.json tsconfig.build.json nest-cli.json ./
 COPY src ./src
 RUN pnpm build
@@ -34,7 +32,7 @@ RUN pnpm build
 # --- prod-deps: production dependencies only, from the frozen lockfile ---
 FROM base AS prod-deps
 COPY package.json pnpm-lock.yaml ./
-RUN --mount=type=cache,id=pnpm,target=/pnpm/store pnpm install --frozen-lockfile --prod
+RUN pnpm install --frozen-lockfile --prod
 
 # --- runtime: what both targets share; non-root, NODE_ENV=production ---
 FROM ${NODE_IMAGE} AS runtime
