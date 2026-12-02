@@ -3,7 +3,8 @@ import postgres from 'postgres';
 import { io, type Socket } from 'socket.io-client';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { SEED_EMAILS, SEED_PASSWORD } from '../src/infra/database/seed';
+import { SEED_EMAILS } from '../src/infra/database/seed';
+import { SEED_PASSWORD } from './helpers/seed-credentials';
 import { createE2EApp, listenOnRandomPort } from './helpers/e2e-app';
 import { TEST_DATABASE_URL } from './helpers/test-db';
 

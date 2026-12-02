@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import * as argon2 from 'argon2';
+import { randomBytes } from 'node:crypto';
 import { drizzle } from 'drizzle-orm/postgres-js';
 import postgres from 'postgres';
 import * as schema from './schema';
@@ -10,7 +11,9 @@ import * as schema from './schema';
  * for building reports later. Re-running it is safe (onConflictDoNothing).
  *
  * Org model (decision §1.1): one organization (studio) with four members, one
- * per role. All four share the documented demo password below.
+ * per role. All four share one password, chosen per run (never a fixed one in
+ * the code or the README): SEED_PASSWORD from the environment, or a random one
+ * printed on the console. See I-06 in the security audit.
  */
 
 // Fixed ids → deterministic across runs.
@@ -39,9 +42,53 @@ export const SEED_EMAILS = {
   player: 'player@orbitplay.dev',
 } as const;
 
-export const SEED_PASSWORD = 'Orbit@Demo123';
+/** Minimum length accepted for SEED_PASSWORD. */
+export const SEED_PASSWORD_MIN_LENGTH = 12;
 
-export async function seedDatabase(databaseUrl: string, quiet = false): Promise<void> {
+const LOCAL_DATABASE_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
+
+/**
+ * The seed creates owner/admin accounts with a password every seeded user
+ * shares, so it only ever runs against a database on this machine: a staging
+ * or demo database reachable from the internet must not get them.
+ */
+export function assertLocalDatabaseUrl(databaseUrl: string): void {
+  let host: string;
+  try {
+    host = new URL(databaseUrl).hostname;
+  } catch {
+    throw new Error('DATABASE_URL is not a valid URL');
+  }
+  if (!LOCAL_DATABASE_HOSTS.has(host)) {
+    throw new Error(
+      `db:seed only runs against a local database (localhost); DATABASE_URL points at "${host}"`,
+    );
+  }
+}
+
+/**
+ * Password for the seeded users: SEED_PASSWORD when set (at least
+ * SEED_PASSWORD_MIN_LENGTH characters), otherwise a random one for this run.
+ */
+export function resolveSeedPassword(fromEnv: string | undefined): {
+  password: string;
+  generated: boolean;
+} {
+  if (fromEnv !== undefined && fromEnv !== '') {
+    if (fromEnv.length < SEED_PASSWORD_MIN_LENGTH) {
+      throw new Error(`SEED_PASSWORD must have at least ${SEED_PASSWORD_MIN_LENGTH} characters`);
+    }
+    return { password: fromEnv, generated: false };
+  }
+  return { password: randomBytes(18).toString('base64url'), generated: true };
+}
+
+export async function seedDatabase(
+  databaseUrl: string,
+  password: string,
+  quiet = false,
+): Promise<void> {
+  assertLocalDatabaseUrl(databaseUrl);
   const log = (msg: string) => {
     if (!quiet) console.log(msg);
   };
@@ -49,7 +96,7 @@ export async function seedDatabase(databaseUrl: string, quiet = false): Promise<
   const db = drizzle(client, { schema, casing: 'snake_case' });
 
   try {
-    const passwordHash = await argon2.hash(SEED_PASSWORD, { type: argon2.argon2id });
+    const passwordHash = await argon2.hash(password, { type: argon2.argon2id });
 
     // 1) Roles
     await db
@@ -190,7 +237,6 @@ export async function seedDatabase(databaseUrl: string, quiet = false): Promise<
 
     log('✓ seed complete');
     log('  Organization: OrbitPlay Studio Demo');
-    log(`  Password for ALL seed users: ${SEED_PASSWORD}`);
     log(
       '  owner@orbitplay.dev · admin@orbitplay.dev · studio@orbitplay.dev · player@orbitplay.dev',
     );
@@ -200,15 +246,24 @@ export async function seedDatabase(databaseUrl: string, quiet = false): Promise<
 }
 
 async function seed(): Promise<void> {
-  // Demo accounts with a published password: never in production. The role
-  // catalog a production database needs comes from the migrations
+  // Demo accounts: never in production. The role catalog a production
+  // database needs comes from the migrations
   // (drizzle/manual/0002_roles_catalog.sql).
   if (process.env.NODE_ENV === 'production') {
     throw new Error('db:seed is disabled in production');
   }
   const url = process.env.DATABASE_URL;
   if (!url) throw new Error('DATABASE_URL is required to seed');
-  await seedDatabase(url);
+  const { password, generated } = resolveSeedPassword(process.env.SEED_PASSWORD);
+  await seedDatabase(url, password);
+  if (generated) {
+    console.log(`  Password for ALL seed users (generated for this run): ${password}`);
+    console.log(
+      '  Set SEED_PASSWORD in .env to choose it. Users that already existed keep theirs.',
+    );
+  } else {
+    console.log('  Password for ALL seed users: the SEED_PASSWORD from the environment');
+  }
 }
 
 // Only run when invoked directly (pnpm db:seed), not when imported by tests.
