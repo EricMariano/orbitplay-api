@@ -2,7 +2,8 @@ import type { INestApplication } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { SEED_EMAILS, SEED_PASSWORD } from '../src/infra/database/seed';
+import { SEED_EMAILS } from '../src/infra/database/seed';
+import { SEED_PASSWORD } from './helpers/seed-credentials';
 import { createE2EApp } from './helpers/e2e-app';
 
 async function bearer(app: INestApplication, email: string): Promise<string> {

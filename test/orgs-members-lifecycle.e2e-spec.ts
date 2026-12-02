@@ -2,7 +2,8 @@ import type { INestApplication } from '@nestjs/common';
 import postgres from 'postgres';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { SEED_EMAILS, SEED_PASSWORD } from '../src/infra/database/seed';
+import { SEED_EMAILS } from '../src/infra/database/seed';
+import { SEED_PASSWORD } from './helpers/seed-credentials';
 import { CapturingMailAdapter, createE2EApp } from './helpers/e2e-app';
 import { TEST_DATABASE_URL } from './helpers/test-db';
 

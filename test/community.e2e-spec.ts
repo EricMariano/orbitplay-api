@@ -3,7 +3,8 @@ import postgres from 'postgres';
 import request from 'supertest';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { GAME_IDS, SEED_EMAILS, SEED_PASSWORD } from '../src/infra/database/seed';
+import { GAME_IDS, SEED_EMAILS } from '../src/infra/database/seed';
+import { SEED_PASSWORD } from './helpers/seed-credentials';
 import { createE2EApp } from './helpers/e2e-app';
 import { TEST_DATABASE_URL } from './helpers/test-db';
 

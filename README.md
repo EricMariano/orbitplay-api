@@ -60,7 +60,11 @@ A API roda **fora** do Docker, no host.
 ## Credenciais do seed
 
 Uma organização (**OrbitPlay Studio Demo**), quatro usuários (um por papel) e
-dois jogos. **Senha de todos:** `Orbit@Demo123`.
+dois jogos. **Senha de todos:** não é fixa. Defina `SEED_PASSWORD` no `.env`
+(mínimo 12 caracteres) antes do `pnpm db:seed`; sem ela, o seed gera uma senha
+aleatória e mostra no console. Usuários que já existiam mantêm a senha que
+tinham. O seed só roda contra um banco local (`DATABASE_URL` em `localhost`) e
+nunca com `NODE_ENV=production`.
 
 | E-mail                 | Papel  |
 | ---------------------- | ------ |
@@ -74,7 +78,7 @@ Exemplo de login:
 ```bash
 curl -X POST http://localhost:3000/auth/login \
   -H 'Content-Type: application/json' \
-  -d '{"email":"studio@orbitplay.dev","password":"Orbit@Demo123"}'
+  -d '{"email":"studio@orbitplay.dev","password":"<SEED_PASSWORD>"}'
 ```
 
 Retorna `accessToken` no corpo e o refresh token num cookie `httpOnly`

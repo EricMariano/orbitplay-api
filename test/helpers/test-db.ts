@@ -1,6 +1,7 @@
 import postgres from 'postgres';
 import { runMigrations } from '../../src/infra/database/migrate';
 import { seedDatabase } from '../../src/infra/database/seed';
+import { SEED_PASSWORD } from './seed-credentials';
 
 /**
  * The e2e suite runs against a SEPARATE database (orbitplay_test) so it never
@@ -46,5 +47,5 @@ export async function resetAndSeedTestDatabase(): Promise<void> {
     await client.end({ timeout: 5 });
   }
   await runMigrations(TEST_DATABASE_URL, true);
-  await seedDatabase(TEST_DATABASE_URL, true);
+  await seedDatabase(TEST_DATABASE_URL, SEED_PASSWORD, true);
 }
