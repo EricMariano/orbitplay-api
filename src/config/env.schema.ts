@@ -17,9 +17,23 @@ export function splitList(input: string): string[] {
 
 const isUrl = (value: string): boolean => z.string().url().safeParse(value).success;
 
-const durationString = z
-  .string()
-  .regex(/^\d+(ms|s|m|h|d)$/, 'must be a duration like "15m", "30d", "900s"');
+/**
+ * A duration like "15m", "30d" or "900s". The template literal type is a
+ * subset of the `StringValue` from the `ms` package, so values validated here
+ * can be handed to jsonwebtoken / @nestjs/jwt (`expiresIn`) without a cast.
+ */
+export type DurationString = `${number}${'ms' | 's' | 'm' | 'h' | 'd'}`;
+
+const DURATION_PATTERN = /^\d+(ms|s|m|h|d)$/;
+
+export function isDurationString(value: string): value is DurationString {
+  return DURATION_PATTERN.test(value);
+}
+
+const durationString = z.custom<DurationString>(
+  (value) => typeof value === 'string' && isDurationString(value),
+  'must be a duration like "15m", "30d", "900s"',
+);
 
 const MIN_PRODUCTION_SECRET_LENGTH = 32;
 
