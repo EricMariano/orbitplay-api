@@ -30,7 +30,7 @@ pagamento/IA/ASR reais — apenas portas com adaptadores falsos.
 ## Subir do zero
 
 ```bash
-docker compose -f docker/compose.yml up -d      # postgres, redis, minio, mailhog
+docker compose -f docker/compose.yml up -d      # postgres, redis, minio, mailpit
 pnpm install
 cp .env.example .env                            # valores dev já preenchidos
 pnpm db:migrate
@@ -51,7 +51,7 @@ Serviços locais (via `docker/compose.yml`):
 | postgres | 5432        | banco principal                                                      |
 | redis    | 6379        | filas BullMQ + store de idempotência                                 |
 | minio    | 9000 / 9001 | storage S3 (console em :9001); bucket `orbitplay-dev` criado no boot |
-| mailhog  | 1025 / 8025 | SMTP dev (UI em :8025)                                               |
+| mailpit  | 1025 / 8025 | SMTP dev (UI em :8025)                                               |
 
 A API roda **fora** do Docker, no host.
 
