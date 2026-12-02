@@ -1,5 +1,5 @@
 {
-  "{src,test}/**/*.ts": ["eslint --fix", "prettier --write"],
+  "{src,test}/**/*.ts": ["eslint --fix --max-warnings=0", "prettier --write"],
   "*.{ts,mjs}": ["prettier --write"],
   "*.{json,md,yml,yaml}": ["prettier --write"]
 }
