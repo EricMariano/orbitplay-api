@@ -134,6 +134,34 @@ endpoints com quem estiver no front antes de fechar.
 
 ---
 
+## Imagem Docker (deploy)
+
+O `Dockerfile` da raiz gera duas imagens a partir do mesmo build (multi-stage):
+dependências instaladas com o lockfile congelado, só as de produção na imagem
+final, `NODE_ENV=production` e usuário não-root (`node`).
+
+```bash
+docker build --target api    -t orbitplay-api .
+docker build --target worker -t orbitplay-worker .
+
+# migrações, antes de subir a versão nova
+docker run --rm --env-file .env.prod orbitplay-api node dist/infra/database/migrate.js
+
+docker run -d --env-file .env.prod -p 3000:3000 orbitplay-api
+docker run -d --env-file .env.prod --memory=1536m orbitplay-worker
+```
+
+- A configuração vem só das variáveis de ambiente (nenhum `.env` entra na imagem).
+- **api:** `HEALTHCHECK` no `GET /health`; para readiness do orquestrador use
+  `GET /health/ready`.
+- **worker:** sem porta HTTP, sem `HEALTHCHECK` (o processo cai em erro fatal e o
+  orquestrador reinicia). O heap fica limitado por `WORKER_MAX_OLD_SPACE_MB`
+  (padrão 1024): mantenha abaixo do limite de memória do container, com folga
+  para o ffmpeg, que roda como processo filho.
+- O `docker/compose.yml` continua sendo só a infra de dev; a API em dev roda no host.
+
+---
+
 ## Estrutura de pastas
 
 ```

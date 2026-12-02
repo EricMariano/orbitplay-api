@@ -1,0 +1,16 @@
+# Only what the Dockerfile copies matters; keep secrets and local state out of
+# the build context.
+.git
+.github
+.husky
+node_modules
+dist
+coverage
+*.log
+.env
+.env.*
+test
+docs
+docker
+*.md
+openapi.json
