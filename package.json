@@ -30,7 +30,12 @@
       "@ffprobe-installer/linux-x64",
       "@ffprobe-installer/win32-ia32",
       "@ffprobe-installer/win32-x64"
-    ]
+    ],
+    "overrides": {
+      "engine.io@<6.6.12": "^6.6.12",
+      "ws@>=8.0.0 <8.23.0": "^8.23.0",
+      "cross-spawn@<7.1.0": "^7.1.0"
+    }
   },
   "scripts": {
     "dev": "nest start --watch",
