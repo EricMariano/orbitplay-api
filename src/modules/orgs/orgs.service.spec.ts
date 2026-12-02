@@ -204,6 +204,7 @@ describe('OrgsService inviteMember', () => {
       entity: 'memberships',
       entityId: INVITED_USER,
     });
+    expect(drafts[0].after).not.toHaveProperty('email');
   });
 
   it('e-mails a single-use acceptance link (never a password) for the new membership', async () => {

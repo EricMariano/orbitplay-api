@@ -2,7 +2,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { Request } from 'express';
 import { randomBytes } from 'node:crypto';
-import { recordAudit } from '../../shared/audit/audit-context';
+import { omitEmail, recordAudit } from '../../shared/audit/audit-context';
 import { AppException } from '../../shared/errors/app.exception';
 import { NOTIFICATION_PORT, type NotificationPort } from '../../shared/ports/notification.port';
 import { Role, type RoleValue } from '../../shared/auth/roles';
@@ -167,7 +167,7 @@ export class OrgsService {
       entity: 'memberships',
       entityId: created.userId,
       before: null,
-      after: created,
+      after: omitEmail(created),
     });
 
     const rawToken = await this.auth.issueInviteToken(membershipId, organizationId);

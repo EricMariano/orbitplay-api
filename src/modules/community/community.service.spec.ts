@@ -58,7 +58,6 @@ function makeUser(overrides: Partial<AuthUser> = {}): AuthUser {
     userId: 'user-1',
     organizationId: OWNER_ORG,
     role: 'player',
-    email: 'a@b.dev',
     ...overrides,
   };
 }

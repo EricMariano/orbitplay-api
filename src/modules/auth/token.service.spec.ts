@@ -32,7 +32,6 @@ describe('TokenService', () => {
       sub: USER,
       org: ORG,
       role: 'owner',
-      email: 'a@b.dev',
     });
 
     const payload = await jwt.verifyAsync<{ sub: string; iat: number; exp: number }>(token, {
@@ -51,7 +50,6 @@ describe('TokenService', () => {
       sub: USER,
       org: ORG,
       role: 'owner',
-      email: 'a@b.dev',
     });
 
     await expect(jwt.verifyAsync(refresh, { secret: ACCESS_SECRET })).rejects.toThrow();
@@ -108,7 +106,6 @@ describe('TokenService', () => {
       sub: USER,
       org: ORG,
       role: 'owner',
-      email: 'a@b.dev',
     });
     const { token: refresh } = await tokens.createRefreshToken({
       userId: USER,
