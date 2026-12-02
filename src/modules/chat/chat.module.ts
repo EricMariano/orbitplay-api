@@ -3,7 +3,6 @@ import { AuthModule } from '../auth/auth.module';
 import { GamesModule } from '../games/games.module';
 import { ChatController } from './chat.controller';
 import { ChatGateway } from './chat.gateway';
-import { ChatRealtimeService } from './chat.realtime';
 import { ChatRepository } from './chat.repository';
 import { ChatService } from './chat.service';
 
@@ -11,6 +10,7 @@ import { ChatService } from './chat.service';
 @Module({
   imports: [GamesModule, AuthModule],
   controllers: [ChatController],
-  providers: [ChatService, ChatRepository, ChatRealtimeService, ChatGateway],
+  // ChatRealtimeService comes from the global ChatRealtimeModule.
+  providers: [ChatService, ChatRepository, ChatGateway],
 })
 export class ChatModule {}

@@ -7,6 +7,7 @@ import type { NotificationPort } from '../../shared/ports/notification.port';
 import { Role } from '../../shared/auth/roles';
 import type { AuthService } from '../auth/auth.service';
 import type { PasswordService } from '../auth/password.service';
+import type { ChatRealtimeService } from '../chat/chat.realtime';
 import {
   InviteEmailUnavailableError,
   LastOwnerError,
@@ -33,6 +34,11 @@ function makeOrg(overrides: Partial<OrganizationRow> = {}): OrganizationRow {
     ...overrides,
   };
 }
+
+function makeChatRealtime() {
+  return { disconnectMember: vi.fn().mockResolvedValue(undefined) };
+}
+let chatRealtime: ReturnType<typeof makeChatRealtime>;
 
 describe('OrgsService inviteMember', () => {
   let repo: {
@@ -89,6 +95,7 @@ describe('OrgsService inviteMember', () => {
       config as unknown as ConfigService,
       auth as unknown as AuthService,
       mail as unknown as NotificationPort,
+      (chatRealtime = makeChatRealtime()) as unknown as ChatRealtimeService,
     );
     req = {} as Request;
   });
@@ -328,6 +335,7 @@ describe('OrgsService changeMemberRole', () => {
       { get: vi.fn() } as unknown as ConfigService,
       { triggerPasswordReset: vi.fn() } as unknown as AuthService,
       { sendEmail: vi.fn() } as unknown as NotificationPort,
+      (chatRealtime = makeChatRealtime()) as unknown as ChatRealtimeService,
     );
     req = {} as Request;
   });
@@ -413,6 +421,7 @@ describe('OrgsService changeMemberStatus', () => {
       { get: vi.fn() } as unknown as ConfigService,
       { triggerPasswordReset: vi.fn() } as unknown as AuthService,
       { sendEmail: vi.fn() } as unknown as NotificationPort,
+      (chatRealtime = makeChatRealtime()) as unknown as ChatRealtimeService,
     );
     req = {} as Request;
   });
@@ -434,6 +443,18 @@ describe('OrgsService changeMemberStatus', () => {
       status: 'disabled',
       callerRole: Role.OWNER,
     });
+  });
+
+  it('I-07: drops the chat sockets of a member who is no longer active', async () => {
+    await service.changeMemberStatus(
+      ORG,
+      CALLER,
+      Role.OWNER,
+      TARGET,
+      { status: 'disabled', confirm: true },
+      req,
+    );
+    expect(chatRealtime.disconnectMember).toHaveBeenCalledWith(ORG, TARGET);
   });
 
   it('refuses to let a caller change their own status: 403', async () => {
@@ -554,6 +575,7 @@ describe('OrgsService removeMember', () => {
       { get: vi.fn() } as unknown as ConfigService,
       { triggerPasswordReset: vi.fn() } as unknown as AuthService,
       { sendEmail: vi.fn() } as unknown as NotificationPort,
+      (chatRealtime = makeChatRealtime()) as unknown as ChatRealtimeService,
     );
     req = {} as Request;
   });
@@ -561,6 +583,11 @@ describe('OrgsService removeMember', () => {
   it('removes the member', async () => {
     await service.removeMember(ORG, CALLER, Role.OWNER, TARGET, req);
     expect(repo.removeMember).toHaveBeenCalledWith(ORG, TARGET, Role.OWNER);
+  });
+
+  it('I-07: drops their chat sockets on this organization', async () => {
+    await service.removeMember(ORG, CALLER, Role.OWNER, TARGET, req);
+    expect(chatRealtime.disconnectMember).toHaveBeenCalledWith(ORG, TARGET);
   });
 
   it('refuses to let a caller remove themselves: 403', async () => {
@@ -644,6 +671,7 @@ describe('OrgsService triggerMemberPasswordReset', () => {
       { get: vi.fn() } as unknown as ConfigService,
       auth as unknown as AuthService,
       { sendEmail: vi.fn() } as unknown as NotificationPort,
+      (chatRealtime = makeChatRealtime()) as unknown as ChatRealtimeService,
     );
     req = {} as Request;
   });
@@ -759,6 +787,7 @@ describe('OrgsService resendInvite', () => {
       { get: vi.fn().mockReturnValue('http://localhost:5173') } as unknown as ConfigService,
       auth as unknown as AuthService,
       mail as unknown as NotificationPort,
+      (chatRealtime = makeChatRealtime()) as unknown as ChatRealtimeService,
     );
     req = {} as Request;
   });

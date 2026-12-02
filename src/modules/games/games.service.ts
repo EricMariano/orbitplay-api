@@ -3,6 +3,7 @@ import type { Request } from 'express';
 import type { GameAssetRow } from '../../infra/database/schema/game-assets';
 import type { GameRow, NewGameRow } from '../../infra/database/schema/games';
 import { newId } from '../../infra/database/schema/_helpers';
+import { ChatRealtimeService } from '../chat/chat.realtime';
 import { DashboardKpiCache } from '../../infra/redis/dashboard-kpi-cache';
 import { recordAudit } from '../../shared/audit/audit-context';
 import { AppException } from '../../shared/errors/app.exception';
@@ -44,6 +45,7 @@ export class GamesService {
     private readonly repo: GamesRepository,
     @Inject(STORAGE_PORT) private readonly storage: StoragePort,
     private readonly dashboardKpis: DashboardKpiCache,
+    private readonly chatRealtime: ChatRealtimeService,
   ) {}
 
   /**
@@ -198,6 +200,12 @@ export class GamesService {
       })
       .catch(rethrowSlugTaken(dto.slug ?? before.slug));
 
+    // Out of the catalog (draft, archived): its chat is the studio's again, so
+    // sockets from other orgs leave its rooms now, not when their token expires.
+    if (before.status === 'active' && updated.status !== 'active') {
+      await this.chatRealtime.revokeGameChannels(id, organizationId);
+    }
+
     const [beforeView, afterView] = await Promise.all([
       this.toViews(organizationId, [before]),
       this.toViews(organizationId, [updated]),
@@ -217,6 +225,7 @@ export class GamesService {
     const before = await this.repo.getByIdInOrgOrThrow(organizationId, id);
     await this.repo.softDeleteByIdInOrg(organizationId, id);
     await this.dashboardKpis.invalidate(organizationId);
+    await this.chatRealtime.revokeGameChannels(id, null);
     const [beforeView] = await this.toViews(organizationId, [before]);
     recordAudit(req, {
       action: 'game.deleted',

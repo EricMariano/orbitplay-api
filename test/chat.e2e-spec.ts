@@ -1,6 +1,7 @@
 import type { INestApplication } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
+import { createHmac } from 'node:crypto';
 import postgres from 'postgres';
 import request from 'supertest';
 import { io, type Socket } from 'socket.io-client';
@@ -15,6 +16,12 @@ const RIVAL = {
   orgId: '01995000-0000-7000-8000-0000000000f1',
   membershipId: '01995000-0000-7000-8000-0000000000e9',
   email: 'rival-owner@chat-e2e.dev',
+  // Game of the rival studio whose chat is revoked when it leaves the catalog (I-07).
+  gameId: '01995000-0000-7000-8000-0000000000d1',
+  // A second member of the rival studio, removed while connected (I-07).
+  memberUserId: '01995000-0000-7000-8000-0000000000e2',
+  memberMembershipId: '01995000-0000-7000-8000-0000000000ea',
+  memberEmail: 'rival-member@chat-e2e.dev',
 };
 
 type Ack<T> = { ok: true; data: T } | { ok: false; error: { code: string; message: string } };
@@ -105,6 +112,20 @@ describe('Chat em tempo real (e2e)', () => {
       INSERT INTO memberships (id, organization_id, user_id, role_id)
       VALUES (${RIVAL.membershipId}, ${RIVAL.orgId}, ${RIVAL.userId},
               (SELECT id FROM roles WHERE key = 'owner'))
+      ON CONFLICT DO NOTHING`;
+    await sql`
+      INSERT INTO users (id, email, password_hash, display_name)
+      SELECT ${RIVAL.memberUserId}, ${RIVAL.memberEmail}, password_hash, 'Rival Member'
+      FROM users WHERE email = ${SEED_EMAILS.studio}
+      ON CONFLICT DO NOTHING`;
+    await sql`
+      INSERT INTO memberships (id, organization_id, user_id, role_id)
+      VALUES (${RIVAL.memberMembershipId}, ${RIVAL.orgId}, ${RIVAL.memberUserId},
+              (SELECT id FROM roles WHERE key = 'studio'))
+      ON CONFLICT DO NOTHING`;
+    await sql`
+      INSERT INTO games (id, organization_id, title, slug, status)
+      VALUES (${RIVAL.gameId}, ${RIVAL.orgId}, 'Rival Chat Game', 'rival-chat-game', 'active')
       ON CONFLICT DO NOTHING`;
 
     studioToken = await bearer(app, SEED_EMAILS.studio);
@@ -197,6 +218,87 @@ describe('Chat em tempo real (e2e)', () => {
         );
       } finally {
         socket.close();
+      }
+    });
+  });
+
+  describe('acesso revogado (I-07)', () => {
+    it('recusa no handshake um token sem exp', async () => {
+      const { sub, org, role } = JSON.parse(
+        Buffer.from(playerToken.split('.')[1]!, 'base64url').toString(),
+      ) as Record<string, unknown>;
+      // Assinado à mão: o JwtModule põe exp em tudo o que assina.
+      const part = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url');
+      const unsigned = `${part({ alg: 'HS256', typ: 'JWT' })}.${part({
+        sub,
+        org,
+        role,
+        iat: Math.floor(Date.now() / 1000),
+      })}`;
+      const signature = createHmac(
+        'sha256',
+        app.get(ConfigService).get<string>('jwt.accessSecret')!,
+      )
+        .update(unsigned)
+        .digest('base64url');
+
+      await expect(connect(port, `${unsigned}.${signature}`)).rejects.toThrow(/inválida|expirada/);
+    });
+
+    it('derruba o socket de quem é removido da organização', async () => {
+      const memberToken = await bearer(app, RIVAL.memberEmail);
+      const socket = await connect(port, memberToken);
+      try {
+        const disconnected = once<string>(socket, 'disconnect');
+        const res = await request(app.getHttpServer())
+          .delete(`/orgs/members/${RIVAL.memberUserId}`)
+          .set('Authorization', `Bearer ${rivalToken}`);
+        expect(res.status).toBe(204);
+        await expect(disconnected).resolves.toBe('io server disconnect');
+      } finally {
+        socket.close();
+      }
+    });
+
+    it('tira das salas quem é de fora quando o jogo sai do catálogo', async () => {
+      const created = await request(app.getHttpServer())
+        .post(`/games/${RIVAL.gameId}/chat/channels`)
+        .set('Authorization', `Bearer ${rivalToken}`)
+        .send({ name: 'Lobby' });
+      expect(created.status).toBe(201);
+      const rivalChannelId = created.body.id as string;
+
+      const outsider = await connect(port, playerToken);
+      const owner = await connect(port, rivalToken);
+      try {
+        expect((await ack(outsider, 'channel:join', { channelId: rivalChannelId })).ok).toBe(true);
+        expect((await ack(owner, 'channel:join', { channelId: rivalChannelId })).ok).toBe(true);
+
+        const revoked = once<{ channelId: string }>(outsider, 'channel:revoked');
+        const presence = once<{ members: { userId: string }[] }>(owner, 'channel:presence');
+        const res = await request(app.getHttpServer())
+          .patch(`/games/${RIVAL.gameId}`)
+          .set('Authorization', `Bearer ${rivalToken}`)
+          .send({ status: 'draft' });
+        expect(res.status).toBe(200);
+
+        await expect(revoked).resolves.toEqual({ channelId: rivalChannelId });
+        // O dono continua na sala; quem era de fora sai da presença.
+        expect((await presence).members.map((m) => m.userId)).toEqual([RIVAL.userId]);
+
+        // E não recebe mais nada da sala.
+        let leaked = false;
+        outsider.on('message:new', () => (leaked = true));
+        const sent = await request(app.getHttpServer())
+          .post(`/chat/channels/${rivalChannelId}/messages`)
+          .set('Authorization', `Bearer ${rivalToken}`)
+          .send({ body: 'só para o estúdio' });
+        expect(sent.status).toBe(201);
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        expect(leaked).toBe(false);
+      } finally {
+        outsider.close();
+        owner.close();
       }
     });
   });

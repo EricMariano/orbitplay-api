@@ -8,6 +8,7 @@ import { NOTIFICATION_PORT, type NotificationPort } from '../../shared/ports/not
 import { Role, type RoleValue } from '../../shared/auth/roles';
 import type { Page } from '../../shared/pagination/pagination';
 import { AuthService } from '../auth/auth.service';
+import { ChatRealtimeService } from '../chat/chat.realtime';
 import { PasswordService } from '../auth/password.service';
 import type { OrganizationRow } from '../../infra/database/schema/organizations';
 import type {
@@ -46,6 +47,7 @@ export class OrgsService {
     private readonly config: ConfigService,
     private readonly auth: AuthService,
     @Inject(NOTIFICATION_PORT) private readonly mail: NotificationPort,
+    private readonly chatRealtime: ChatRealtimeService,
   ) {}
 
   async getCurrent(organizationId: string): Promise<OrgView> {
@@ -332,6 +334,10 @@ export class OrgsService {
       status: result.member.status as MemberView['status'],
     };
 
+    if (view.status !== 'active') {
+      await this.chatRealtime.disconnectMember(organizationId, view.userId);
+    }
+
     recordAudit(req, {
       action: 'org.member_status_changed',
       entity: 'memberships',
@@ -379,6 +385,8 @@ export class OrgsService {
     }
 
     if (!result) throw AppException.notFound('Membro não encontrado');
+
+    await this.chatRealtime.disconnectMember(organizationId, targetUserId);
 
     recordAudit(req, {
       action: 'org.member_removed',
