@@ -22,6 +22,9 @@ export default defineConfig({
     env: {
       NODE_ENV: 'test',
       DATABASE_URL: testDatabaseUrl,
+      // B-01: dedicated play-token key, distinct from the JWT secrets in .env.
+      // Set here so the suite doesn't depend on a freshly added .env line.
+      BUILD_PLAY_TOKEN_SECRET: 'e2e-play-token-secret-distinct',
       // Higher limit so multi-login functional specs don't trip the throttle;
       // the dedicated ratelimit spec still exceeds it to prove the 429.
       AUTH_THROTTLE_LIMIT: '20',

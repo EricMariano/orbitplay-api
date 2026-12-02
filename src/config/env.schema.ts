@@ -17,11 +17,36 @@ export function splitList(input: string): string[] {
 
 const isUrl = (value: string): boolean => z.string().url().safeParse(value).success;
 
+const DURATION_PATTERN = /^(\d+)(ms|s|m|h|d)$/;
+
 const durationString = z
   .string()
-  .regex(/^\d+(ms|s|m|h|d)$/, 'must be a duration like "15m", "30d", "900s"');
+  .regex(DURATION_PATTERN, 'must be a duration like "15m", "30d", "900s"');
+
+const DURATION_UNIT_MS: Record<string, number> = {
+  ms: 1,
+  s: 1000,
+  m: 60_000,
+  h: 3_600_000,
+  d: 86_400_000,
+};
+
+/**
+ * Milliseconds for a duration string already matched by `durationString`.
+ * Kept here (not in configuration.ts) so the schema can reason about a
+ * duration's size without a circular import; configuration.ts has its own
+ * `durationToMs` for the richer config object.
+ */
+function durationToMsLocal(input: string): number {
+  const match = DURATION_PATTERN.exec(input);
+  if (!match) return NaN;
+  return Number(match[1]) * DURATION_UNIT_MS[match[2]];
+}
 
 const MIN_PRODUCTION_SECRET_LENGTH = 32;
+
+/** Longest access-token lifetime allowed in production (B-02). */
+const MAX_PRODUCTION_ACCESS_TOKEN_MS = durationToMsLocal('15m');
 
 /** Default root credential of the local MinIO (docker/compose.yml) — never valid in production. */
 const DEV_STORAGE_CREDENTIAL = 'minioadmin';
@@ -50,6 +75,13 @@ export const envSchema = z
 
     JWT_ACCESS_SECRET: z.string().min(1, 'JWT_ACCESS_SECRET is required'),
     JWT_REFRESH_SECRET: z.string().min(1, 'JWT_REFRESH_SECRET is required'),
+    /**
+     * HMAC key for the public web-build play token (`/builds/:id/play/...`).
+     * Dedicated so rotating a JWT secret doesn't invalidate every live play
+     * link, and leaking it can't touch sessions. Must differ from the JWT
+     * secrets (checked below).
+     */
+    BUILD_PLAY_TOKEN_SECRET: z.string().min(1, 'BUILD_PLAY_TOKEN_SECRET is required'),
     ACCESS_TOKEN_TTL: durationString,
     REFRESH_TOKEN_TTL: durationString,
 
@@ -177,6 +209,35 @@ export const envSchema = z
       });
     }
 
+    // B-01: the play token is its own key. Sharing it with a JWT secret ties
+    // a play link's lifetime to a JWT rotation and spreads the blast radius of
+    // a leak to the sessions.
+    if (
+      env.BUILD_PLAY_TOKEN_SECRET === env.JWT_ACCESS_SECRET ||
+      env.BUILD_PLAY_TOKEN_SECRET === env.JWT_REFRESH_SECRET
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['BUILD_PLAY_TOKEN_SECRET'],
+        message:
+          'BUILD_PLAY_TOKEN_SECRET must differ from JWT_ACCESS_SECRET and JWT_REFRESH_SECRET',
+      });
+    }
+
+    // B-02: an access token lives on until it expires (revocation aside), so a
+    // long TTL keeps a stale role/membership alive. Capped in production; dev
+    // and test stay permissive.
+    if (env.NODE_ENV === 'production') {
+      const accessTtlMs = durationToMsLocal(env.ACCESS_TOKEN_TTL);
+      if (accessTtlMs > MAX_PRODUCTION_ACCESS_TOKEN_MS) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['ACCESS_TOKEN_TTL'],
+          message: 'ACCESS_TOKEN_TTL must not exceed 15m in production',
+        });
+      }
+    }
+
     // The failure count must outlive the longest wait: otherwise it expires
     // during the backoff and the next attempt starts over with no delay.
     if (env.LOGIN_BACKOFF_BASE_SECONDS > env.LOGIN_BACKOFF_MAX_SECONDS) {
@@ -196,7 +257,11 @@ export const envSchema = z
 
     // Dev throwaway values (see .env.example) stay valid outside production.
     if (env.NODE_ENV !== 'production') return;
-    for (const name of ['JWT_ACCESS_SECRET', 'JWT_REFRESH_SECRET'] as const) {
+    for (const name of [
+      'JWT_ACCESS_SECRET',
+      'JWT_REFRESH_SECRET',
+      'BUILD_PLAY_TOKEN_SECRET',
+    ] as const) {
       const value = env[name];
       if (value.length < MIN_PRODUCTION_SECRET_LENGTH || /change-me/i.test(value)) {
         ctx.addIssue({
