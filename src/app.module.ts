@@ -18,6 +18,7 @@ import { TelemetryModule } from './infra/telemetry/telemetry.module';
 import { AccessModule } from './modules/access/access.module';
 import { AuditModule } from './modules/audit/audit.module';
 import { BuildsModule } from './modules/builds/builds.module';
+import { ChatRealtimeModule } from './modules/chat/chat-realtime.module';
 import { ChatModule } from './modules/chat/chat.module';
 import { CommunityModule } from './modules/community/community.module';
 import { DashboardModule } from './modules/dashboard/dashboard.module';
@@ -86,6 +87,7 @@ import { PlayerModule } from './modules/player/player.module';
     FakesModule,
     QueueModule,
     AuditModule,
+    ChatRealtimeModule,
 
     // Feature modules
     HealthModule,
