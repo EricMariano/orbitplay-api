@@ -104,6 +104,8 @@ export function buildConfig(env: Env) {
       messageThrottleLimit: env.CHAT_MESSAGE_THROTTLE_LIMIT,
     },
     builds: {
+      /** Dedicated HMAC key for the public web-build play token (B-01). */
+      playTokenSecret: env.BUILD_PLAY_TOKEN_SECRET,
       /** `build.validate` jobs one worker process runs at once. */
       validateConcurrency: env.BUILD_VALIDATE_CONCURRENCY,
       malwareScanBypass: env.BUILD_MALWARE_SCAN_BYPASS,
