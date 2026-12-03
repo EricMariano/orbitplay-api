@@ -23,5 +23,4 @@ export interface AuthUser {
   userId: string;
   organizationId: string;
   role: RoleValue;
-  email: string;
 }

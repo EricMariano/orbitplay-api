@@ -212,6 +212,13 @@ describe('validateEnv', () => {
     expect(() => validateEnv({ ...validEnv, ACCESS_TOKEN_TTL: '15minutes' })).toThrowError(
       /ACCESS_TOKEN_TTL/,
     );
+    expect(() => validateEnv({ ...validEnv, REFRESH_TOKEN_TTL: '15 minutes' })).toThrowError(
+      /REFRESH_TOKEN_TTL/,
+    );
+  });
+
+  it('keeps a valid duration as the same string (handed to jsonwebtoken as expiresIn)', () => {
+    expect(validateEnv({ ...validEnv, ACCESS_TOKEN_TTL: '900s' }).ACCESS_TOKEN_TTL).toBe('900s');
   });
 
   describe('TRUST_PROXY', () => {

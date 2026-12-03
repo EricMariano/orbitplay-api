@@ -30,7 +30,7 @@ pagamento/IA/ASR reais — apenas portas com adaptadores falsos.
 ## Subir do zero
 
 ```bash
-docker compose -f docker/compose.yml up -d      # postgres, redis, minio, mailhog
+docker compose -f docker/compose.yml up -d      # postgres, redis, minio, mailpit
 pnpm install
 cp .env.example .env                            # valores dev já preenchidos
 pnpm db:migrate
@@ -51,7 +51,7 @@ Serviços locais (via `docker/compose.yml`):
 | postgres | 5432        | banco principal                                                      |
 | redis    | 6379        | filas BullMQ + store de idempotência                                 |
 | minio    | 9000 / 9001 | storage S3 (console em :9001); bucket `orbitplay-dev` criado no boot |
-| mailhog  | 1025 / 8025 | SMTP dev (UI em :8025)                                               |
+| mailpit  | 1025 / 8025 | SMTP dev (UI em :8025)                                               |
 
 A API roda **fora** do Docker, no host.
 
@@ -60,7 +60,11 @@ A API roda **fora** do Docker, no host.
 ## Credenciais do seed
 
 Uma organização (**OrbitPlay Studio Demo**), quatro usuários (um por papel) e
-dois jogos. **Senha de todos:** `Orbit@Demo123`.
+dois jogos. **Senha de todos:** não é fixa. Defina `SEED_PASSWORD` no `.env`
+(mínimo 12 caracteres) antes do `pnpm db:seed`; sem ela, o seed gera uma senha
+aleatória e mostra no console. Usuários que já existiam mantêm a senha que
+tinham. O seed só roda contra um banco local (`DATABASE_URL` em `localhost`) e
+nunca com `NODE_ENV=production`.
 
 | E-mail                 | Papel  |
 | ---------------------- | ------ |
@@ -74,7 +78,7 @@ Exemplo de login:
 ```bash
 curl -X POST http://localhost:3000/auth/login \
   -H 'Content-Type: application/json' \
-  -d '{"email":"studio@orbitplay.dev","password":"Orbit@Demo123"}'
+  -d '{"email":"studio@orbitplay.dev","password":"<SEED_PASSWORD>"}'
 ```
 
 Retorna `accessToken` no corpo e o refresh token num cookie `httpOnly`
@@ -131,6 +135,34 @@ dos dois lados. Toda mudança de contrato aparece no diff do PR.
 Os DTOs são definidos uma vez com **Zod** (`nestjs-zod`): a mesma definição
 valida em runtime e gera o schema OpenAPI. Combine o formato dos primeiros
 endpoints com quem estiver no front antes de fechar.
+
+---
+
+## Imagem Docker (deploy)
+
+O `Dockerfile` da raiz gera duas imagens a partir do mesmo build (multi-stage):
+dependências instaladas com o lockfile congelado, só as de produção na imagem
+final, `NODE_ENV=production` e usuário não-root (`node`).
+
+```bash
+docker build --target api    -t orbitplay-api .
+docker build --target worker -t orbitplay-worker .
+
+# migrações, antes de subir a versão nova
+docker run --rm --env-file .env.prod orbitplay-api node dist/infra/database/migrate.js
+
+docker run -d --env-file .env.prod -p 3000:3000 orbitplay-api
+docker run -d --env-file .env.prod --memory=1536m orbitplay-worker
+```
+
+- A configuração vem só das variáveis de ambiente (nenhum `.env` entra na imagem).
+- **api:** `HEALTHCHECK` no `GET /health`; para readiness do orquestrador use
+  `GET /health/ready`.
+- **worker:** sem porta HTTP, sem `HEALTHCHECK` (o processo cai em erro fatal e o
+  orquestrador reinicia). O heap fica limitado por `WORKER_MAX_OLD_SPACE_MB`
+  (padrão 1024): mantenha abaixo do limite de memória do container, com folga
+  para o ffmpeg, que roda como processo filho.
+- O `docker/compose.yml` continua sendo só a infra de dev; a API em dev roda no host.
 
 ---
 

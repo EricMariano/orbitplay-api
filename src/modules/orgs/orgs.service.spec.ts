@@ -8,6 +8,7 @@ import { Role } from '../../shared/auth/roles';
 import type { AuthService } from '../auth/auth.service';
 import type { PasswordService } from '../auth/password.service';
 import type { TokenRevocationService } from '../auth/token-revocation.service';
+import type { ChatRealtimeService } from '../chat/chat.realtime';
 import {
   InviteEmailUnavailableError,
   LastOwnerError,
@@ -41,6 +42,11 @@ function makeOrg(overrides: Partial<OrganizationRow> = {}): OrganizationRow {
     ...overrides,
   };
 }
+
+function makeChatRealtime() {
+  return { disconnectMember: vi.fn().mockResolvedValue(undefined) };
+}
+let chatRealtime: ReturnType<typeof makeChatRealtime>;
 
 describe('OrgsService inviteMember', () => {
   let repo: {
@@ -98,6 +104,7 @@ describe('OrgsService inviteMember', () => {
       auth as unknown as AuthService,
       stubRevocation(),
       mail as unknown as NotificationPort,
+      (chatRealtime = makeChatRealtime()) as unknown as ChatRealtimeService,
     );
     req = {} as Request;
   });
@@ -213,6 +220,7 @@ describe('OrgsService inviteMember', () => {
       entity: 'memberships',
       entityId: INVITED_USER,
     });
+    expect(drafts[0].after).not.toHaveProperty('email');
   });
 
   it('e-mails a single-use acceptance link (never a password) for the new membership', async () => {
@@ -340,6 +348,7 @@ describe('OrgsService changeMemberRole', () => {
       { triggerPasswordReset: vi.fn() } as unknown as AuthService,
       revocation as unknown as TokenRevocationService,
       { sendEmail: vi.fn() } as unknown as NotificationPort,
+      (chatRealtime = makeChatRealtime()) as unknown as ChatRealtimeService,
     );
     req = {} as Request;
   });
@@ -443,6 +452,7 @@ describe('OrgsService changeMemberStatus', () => {
       { triggerPasswordReset: vi.fn() } as unknown as AuthService,
       revocation as unknown as TokenRevocationService,
       { sendEmail: vi.fn() } as unknown as NotificationPort,
+      (chatRealtime = makeChatRealtime()) as unknown as ChatRealtimeService,
     );
     req = {} as Request;
   });
@@ -489,6 +499,18 @@ describe('OrgsService changeMemberStatus', () => {
       req,
     );
     expect(revocation.revokeUserTokens).not.toHaveBeenCalled();
+  });
+
+  it('I-07: drops the chat sockets of a member who is no longer active', async () => {
+    await service.changeMemberStatus(
+      ORG,
+      CALLER,
+      Role.OWNER,
+      TARGET,
+      { status: 'disabled', confirm: true },
+      req,
+    );
+    expect(chatRealtime.disconnectMember).toHaveBeenCalledWith(ORG, TARGET);
   });
 
   it('refuses to let a caller change their own status: 403', async () => {
@@ -612,6 +634,7 @@ describe('OrgsService removeMember', () => {
       { triggerPasswordReset: vi.fn() } as unknown as AuthService,
       revocation as unknown as TokenRevocationService,
       { sendEmail: vi.fn() } as unknown as NotificationPort,
+      (chatRealtime = makeChatRealtime()) as unknown as ChatRealtimeService,
     );
     req = {} as Request;
   });
@@ -633,6 +656,11 @@ describe('OrgsService removeMember', () => {
       status: 404,
     });
     expect(revocation.revokeUserTokens).not.toHaveBeenCalled();
+  });
+
+  it('I-07: drops their chat sockets on this organization', async () => {
+    await service.removeMember(ORG, CALLER, Role.OWNER, TARGET, req);
+    expect(chatRealtime.disconnectMember).toHaveBeenCalledWith(ORG, TARGET);
   });
 
   it('refuses to let a caller remove themselves: 403', async () => {
@@ -717,6 +745,7 @@ describe('OrgsService triggerMemberPasswordReset', () => {
       auth as unknown as AuthService,
       stubRevocation(),
       { sendEmail: vi.fn() } as unknown as NotificationPort,
+      (chatRealtime = makeChatRealtime()) as unknown as ChatRealtimeService,
     );
     req = {} as Request;
   });
@@ -833,6 +862,7 @@ describe('OrgsService resendInvite', () => {
       auth as unknown as AuthService,
       stubRevocation(),
       mail as unknown as NotificationPort,
+      (chatRealtime = makeChatRealtime()) as unknown as ChatRealtimeService,
     );
     req = {} as Request;
   });

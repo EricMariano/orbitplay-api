@@ -9,6 +9,7 @@ import { EMPTY_GAME_METRICS, EMPTY_GAME_SPECS, MAX_GAME_ASSET_BYTES } from './dt
 import { GamesService } from './games.service';
 import type { GamesRepository } from './games.repository';
 import type { DashboardKpiCache } from '../../infra/redis/dashboard-kpi-cache';
+import type { ChatRealtimeService } from '../chat/chat.realtime';
 
 const ORG = '01920000-0000-7000-8000-0000000000a1';
 const GAME_ID = '01920000-0000-7000-8000-0000000000d1';
@@ -85,6 +86,7 @@ describe('GamesService', () => {
     remove: ReturnType<typeof vi.fn>;
     healthCheck: ReturnType<typeof vi.fn>;
   };
+  let chatRealtime: { revokeGameChannels: ReturnType<typeof vi.fn> };
   let service: GamesService;
   let req: Request;
 
@@ -119,12 +121,43 @@ describe('GamesService', () => {
       remove: vi.fn().mockResolvedValue(undefined),
       healthCheck: vi.fn(),
     };
+    chatRealtime = { revokeGameChannels: vi.fn().mockResolvedValue(undefined) };
     service = new GamesService(
       repo as unknown as GamesRepository,
       storage as unknown as StoragePort,
       { invalidate: vi.fn().mockResolvedValue(undefined) } as unknown as DashboardKpiCache,
+      chatRealtime as unknown as ChatRealtimeService,
     );
     req = {} as Request;
+  });
+
+  describe('chat access (I-07)', () => {
+    it('evicts other orgs from the chat rooms when an active game goes back to draft', async () => {
+      repo.getByIdInOrgOrThrow.mockResolvedValue(makeRow({ status: 'active' }));
+      repo.updateByIdInOrg.mockResolvedValue(makeRow({ status: 'draft' }));
+
+      await service.update(ORG, GAME_ID, { status: 'draft' }, req);
+
+      expect(chatRealtime.revokeGameChannels).toHaveBeenCalledWith(GAME_ID, ORG);
+    });
+
+    it('leaves the chat alone when the status does not leave the catalog', async () => {
+      repo.getByIdInOrgOrThrow.mockResolvedValue(makeRow({ status: 'active' }));
+      repo.updateByIdInOrg.mockResolvedValue(makeRow({ status: 'active', title: 'Novo' }));
+
+      await service.update(ORG, GAME_ID, { title: 'Novo' }, req);
+
+      expect(chatRealtime.revokeGameChannels).not.toHaveBeenCalled();
+    });
+
+    it('evicts everyone from the chat rooms of a deleted game', async () => {
+      repo.getByIdInOrgOrThrow.mockResolvedValue(makeRow({ status: 'active' }));
+      repo.softDeleteByIdInOrg.mockResolvedValue(undefined);
+
+      await service.remove(ORG, GAME_ID, req);
+
+      expect(chatRealtime.revokeGameChannels).toHaveBeenCalledWith(GAME_ID, null);
+    });
   });
 
   describe('existsInOrg', () => {

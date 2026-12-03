@@ -9,13 +9,21 @@
 #   minio     9000/9001   S3-protocol object storage (console on 9001)
 #   minio-init            one-shot: creates the dev bucket, then exits
 #   clamav    3310        clamd malware scanner (build validation worker)
-#   mailhog   1025/8025   SMTP sink (web UI on 8025)
+#   mailpit   1025/8025   SMTP sink (web UI on 8025)
+#
+# Every image is pinned by tag AND digest (I-05): `docker compose pull` always
+# gets the same bytes, so dev and CI are reproducible and a re-pushed tag can't
+# slip in. To upgrade, change the tag and its digest together, e.g.:
+#   docker buildx imagetools inspect redis:7.4.12   (the "Digest:" line)
+#
+# Credentials here are local-dev throwaways (ports bind to 127.0.0.1 only) and
+# match .env.example. Never reuse them anywhere else.
 
 name: orbitplay
 
 services:
   postgres:
-    image: postgres:17
+    image: postgres:17.12@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
     restart: unless-stopped
     environment:
       POSTGRES_USER: orbitplay
@@ -32,14 +40,17 @@ services:
       retries: 10
 
   redis:
-    image: redis:7
+    image: redis:7.4.12@sha256:6b645a37f49b0546582468706b32e71a8b7fbb5ba4583d0f9e27a8004716b738
     restart: unless-stopped
+    # Password even in dev, so the app always runs the authenticated path
+    # (REDIS_URL in .env.example carries it).
+    command: ['redis-server', '--requirepass', 'orbitplay-dev-redis']
     ports:
       - '127.0.0.1:6379:6379'
     volumes:
       - redis-data:/data
     healthcheck:
-      test: ['CMD', 'redis-cli', 'ping']
+      test: ['CMD', 'redis-cli', '--no-auth-warning', '-a', 'orbitplay-dev-redis', 'ping']
       interval: 5s
       timeout: 5s
       retries: 10
@@ -47,7 +58,7 @@ services:
   minio:
     # minio/minio left Docker Hub in Sep 2026. Silo is the drop-in fork;
     # this tag ships /bin/sh and mc (the distroless tags do not).
-    image: pgsty/silo:RELEASE.2026-10-18T00-00-00Z
+    image: pgsty/silo:RELEASE.2026-10-18T00-00-00Z@sha256:2636fc4155d9a7e41ff58cdb65ddd13ba9304e67184e13c25bc5cb34016269d7
     restart: unless-stopped
     command: server /data --console-address ":9001"
     environment:
@@ -85,7 +96,7 @@ services:
   #   - A hard bucket quota: caps total storage this dev bucket can consume
   #     so a runaway/abusive upload loop can't fill the disk unbounded.
   minio-init:
-    image: pgsty/silo:RELEASE.2026-10-18T00-00-00Z
+    image: pgsty/silo:RELEASE.2026-10-18T00-00-00Z@sha256:2636fc4155d9a7e41ff58cdb65ddd13ba9304e67184e13c25bc5cb34016269d7
     depends_on:
       minio:
         condition: service_healthy
@@ -101,7 +112,7 @@ services:
   # First boot downloads the signature DB (a few minutes, ~1-2 GB RAM); the
   # healthcheck turns healthy only once clamd answers PING.
   clamav:
-    image: clamav/clamav:stable
+    image: clamav/clamav:1.5.5@sha256:cc5dfc094ba3afcec914ce00a860e9263d24ac6625131fc69c943cdd2bae5f56
     # The official image is amd64-only; on Apple Silicon it runs emulated.
     platform: linux/amd64
     restart: unless-stopped
@@ -117,8 +128,11 @@ services:
       retries: 20
       start_period: 120s
 
-  mailhog:
-    image: mailhog/mailhog:latest
+  # SMTP sink for dev e-mail (password reset, invites). Mailpit replaces
+  # MailHog, unmaintained since 2020; same ports, so SMTP_PORT and the UI at
+  # http://localhost:8025 don't change.
+  mailpit:
+    image: axllent/mailpit:v1.34.1@sha256:1c0beb8db617aa61841cfcbb166529a6c246f606059038e3b0bf08d609fbfb3d
     restart: unless-stopped
     ports:
       - '127.0.0.1:1025:1025'

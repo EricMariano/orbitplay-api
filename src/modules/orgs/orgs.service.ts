@@ -2,12 +2,13 @@ import { Inject, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { Request } from 'express';
 import { randomBytes } from 'node:crypto';
-import { recordAudit } from '../../shared/audit/audit-context';
+import { omitEmail, recordAudit } from '../../shared/audit/audit-context';
 import { AppException } from '../../shared/errors/app.exception';
 import { NOTIFICATION_PORT, type NotificationPort } from '../../shared/ports/notification.port';
 import { Role, type RoleValue } from '../../shared/auth/roles';
 import type { Page } from '../../shared/pagination/pagination';
 import { AuthService } from '../auth/auth.service';
+import { ChatRealtimeService } from '../chat/chat.realtime';
 import { PasswordService } from '../auth/password.service';
 import { TokenRevocationService } from '../auth/token-revocation.service';
 import type { OrganizationRow } from '../../infra/database/schema/organizations';
@@ -48,6 +49,7 @@ export class OrgsService {
     private readonly auth: AuthService,
     private readonly revocation: TokenRevocationService,
     @Inject(NOTIFICATION_PORT) private readonly mail: NotificationPort,
+    private readonly chatRealtime: ChatRealtimeService,
   ) {}
 
   async getCurrent(organizationId: string): Promise<OrgView> {
@@ -169,7 +171,7 @@ export class OrgsService {
       entity: 'memberships',
       entityId: created.userId,
       before: null,
-      after: created,
+      after: omitEmail(created),
     });
 
     const rawToken = await this.auth.issueInviteToken(membershipId, organizationId);
@@ -346,6 +348,10 @@ export class OrgsService {
       status: result.member.status as MemberView['status'],
     };
 
+    if (view.status !== 'active') {
+      await this.chatRealtime.disconnectMember(organizationId, view.userId);
+    }
+
     recordAudit(req, {
       action: 'org.member_status_changed',
       entity: 'memberships',
@@ -397,6 +403,7 @@ export class OrgsService {
     // B-02: a removed member keeps a valid access token until it expires —
     // revoke it so the removal takes effect immediately, not minutes later.
     await this.revocation.revokeUserTokens(targetUserId);
+    await this.chatRealtime.disconnectMember(organizationId, targetUserId);
 
     recordAudit(req, {
       action: 'org.member_removed',

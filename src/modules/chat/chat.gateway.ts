@@ -20,6 +20,7 @@ import {
   CHANNEL_ROOM_PREFIX,
   channelRoom,
   ChatRealtimeService,
+  memberRoom,
   type ChatSocketData,
   type ChatSocketUser,
 } from './chat.realtime';
@@ -84,6 +85,13 @@ export class ChatGateway implements OnGatewayInit, OnGatewayConnection, OnGatewa
       return this.reject(client, 'Sessão inválida ou expirada');
     }
 
+    // The token is only checked here, so the socket must not outlive it: one
+    // opened before a logout, a password reset or a removal from the org would
+    // otherwise keep talking as that user for as long as it stayed connected.
+    // A token without `exp` would never be cut, so it is refused outright.
+    const { exp } = payload as AccessTokenPayload & { exp?: number };
+    if (typeof exp !== 'number') return this.reject(client, 'Sessão inválida ou expirada');
+
     const displayName = await this.chat.resolveDisplayName(payload.sub);
     if (!displayName) return this.reject(client, 'Sessão inválida ou expirada');
 
@@ -94,18 +102,13 @@ export class ChatGateway implements OnGatewayInit, OnGatewayConnection, OnGatewa
       displayName,
     };
 
-    // The token is only checked here, so the socket must not outlive it: one
-    // opened before a logout, a password reset or a removal from the org would
-    // otherwise keep talking as that user for as long as it stayed connected.
     // The web client reconnects with its refreshed token.
-    const { exp } = payload as AccessTokenPayload & { exp?: number };
-    if (exp) {
-      const expiry = setTimeout(
-        () => client.disconnect(true),
-        Math.max(0, exp * 1000 - Date.now()),
-      );
-      client.on('disconnect', () => clearTimeout(expiry));
-    }
+    const expiry = setTimeout(() => client.disconnect(true), Math.max(0, exp * 1000 - Date.now()));
+    client.on('disconnect', () => clearTimeout(expiry));
+
+    // Lets a removal from the org reach this socket on any replica
+    // (ChatRealtimeService.disconnectMember).
+    await client.join(memberRoom(payload.org, payload.sub));
 
     // `client.rooms` is already empty by the time handleDisconnect runs, so
     // remember which channels this socket is leaving while it still knows.
@@ -133,8 +136,11 @@ export class ChatGateway implements OnGatewayInit, OnGatewayConnection, OnGatewa
       const { channelId } = parse(wsChannelRefSchema, body);
       const user = requireUser(client);
       await this.chat.enforceSocketEventLimit(user.userId);
-      await this.chat.getChannelOrThrow(channelId, user);
+      const channel = await this.chat.getChannelOrThrow(channelId, user);
 
+      // Remembered so the game's rooms can be revoked when it leaves the
+      // catalog (ChatRealtimeService.revokeGameChannels).
+      client.data.channelGames = { ...client.data.channelGames, [channelId]: channel.gameId };
       const alreadyIn = client.rooms.has(channelRoom(channelId));
       await client.join(channelRoom(channelId));
       const presence = await this.realtime.presence(channelId);

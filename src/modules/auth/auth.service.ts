@@ -241,7 +241,6 @@ export class AuthService {
       sub: user.id,
       org: stored.organizationId,
       role: membership.roleKey,
-      email: user.email,
     });
     this.setRefreshCookie(res, next.token);
 
@@ -564,7 +563,6 @@ export class AuthService {
       before: null,
       after: {
         userId: created.userId,
-        email: created.email,
         organizationName: created.organizationName,
         role: created.role,
       },
@@ -627,7 +625,6 @@ export class AuthService {
       before: null,
       after: {
         userId: created.userId,
-        email: created.email,
         organizationId: created.organizationId,
         organizationName: created.organizationName,
         role: created.role,
@@ -675,7 +672,6 @@ export class AuthService {
       sub: principal.userId,
       org: principal.organizationId,
       role: principal.role,
-      email: principal.email,
     });
     const refresh = await this.token.createRefreshToken({
       userId: principal.userId,

@@ -228,7 +228,8 @@ Não monte envelopes de erro ad hoc nos controllers.
 - Runner: `pnpm test:e2e` — requer Docker (Postgres, Redis, MinIO)
 - Banco: `orbitplay_test`, migrado e semeado no `globalSetup`
 - Use helpers em `test/helpers/` (`createE2EApp`, `test-db`)
-- Credenciais seed: ver `README.md` (`Orbit@Demo123`)
+- Senha dos usuários do seed nos e2e: `test/helpers/seed-credentials.ts`
+  (o `pnpm db:seed` não tem senha fixa: ver `README.md`)
 
 ### Quando adicionar testes
 

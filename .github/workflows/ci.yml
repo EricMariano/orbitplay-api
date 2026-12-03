@@ -74,9 +74,9 @@ jobs:
           cp .env.example .env
           sed -i 's/^BUILD_MALWARE_SCAN_BYPASS=.*/BUILD_MALWARE_SCAN_BYPASS=true/' .env
 
-      - name: Start Postgres, Redis, MinIO and Mailhog
+      - name: Start Postgres, Redis, MinIO and Mailpit
         run: |
-          docker compose -f docker/compose.yml up -d --wait postgres redis minio mailhog
+          docker compose -f docker/compose.yml up -d --wait postgres redis minio mailpit
           docker compose -f docker/compose.yml run --rm minio-init
 
       - name: E2E tests

@@ -145,6 +145,12 @@ describe('AuthService login', () => {
     expect('accessToken' in result && result.accessToken).toBe('access-token');
     expect('user' in result && result.user.organizationId).toBe(ORG_ID);
     expect(repo.insertRefreshToken).toHaveBeenCalledTimes(1);
+    // I-02: no PII in the (only base64-encoded) access token.
+    expect(token.signAccessToken).toHaveBeenCalledWith({
+      sub: expect.any(String),
+      org: ORG_ID,
+      role: 'owner',
+    });
   });
 
   it('asks the client to pick an org when more than one membership is active and none was specified', async () => {
@@ -914,6 +920,8 @@ describe('AuthService signupStudio', () => {
       entity: 'organizations',
       entityId: ORG_ID,
     });
+    // I-02: the audit trail keeps the user id, never the e-mail.
+    expect(drafts[0].after).not.toHaveProperty('email');
   });
 });
 
@@ -1050,6 +1058,7 @@ describe('AuthService signupPlayer', () => {
       entity: 'users',
       entityId: USER_ID,
     });
+    expect(drafts[0].after).not.toHaveProperty('email');
   });
 });
 

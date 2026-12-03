@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtModule } from '@nestjs/jwt';
+import type { DurationString } from '../../config/env.schema';
 import { ThrottlerModule } from '@nestjs/throttler';
 import { RedisThrottlerStorage } from '../../infra/redis/redis-throttler.storage';
 import { AuthController } from './auth.controller';
@@ -18,7 +19,7 @@ import { TokenService } from './token.service';
       inject: [ConfigService],
       useFactory: (config: ConfigService) => ({
         secret: config.get<string>('jwt.accessSecret'),
-        signOptions: { expiresIn: config.get<string>('jwt.accessTtl') as unknown as number },
+        signOptions: { expiresIn: config.get<DurationString>('jwt.accessTtl') },
       }),
     }),
     ThrottlerModule.forRootAsync({

@@ -4,7 +4,8 @@ import postgres from 'postgres';
 import request from 'supertest';
 import { v7 as uuidv7 } from 'uuid';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { GAME_IDS, SEED_EMAILS, SEED_PASSWORD } from '../src/infra/database/seed';
+import { GAME_IDS, SEED_EMAILS } from '../src/infra/database/seed';
+import { SEED_PASSWORD } from './helpers/seed-credentials';
 import { redisConnectionOptions } from '../src/infra/queue/connection';
 import { BUILD_QUEUE, MAIN_QUEUE } from '../src/infra/queue/queue.constants';
 import { closeWorkerDeps, createWorkerDeps } from '../src/workers/deps';
@@ -64,10 +65,14 @@ describe('Tests wizard — M5 (e2e)', () => {
 
     workerDeps = await createWorkerDeps();
     worker = new Worker(MAIN_QUEUE, (job) => handleJob(job, workerDeps), {
-      connection: redisConnectionOptions(process.env.REDIS_URL ?? 'redis://localhost:6379'),
+      connection: redisConnectionOptions(
+        process.env.REDIS_URL ?? 'redis://:orbitplay-dev-redis@localhost:6379',
+      ),
     });
     buildWorker = new Worker(BUILD_QUEUE, (job) => handleJob(job, workerDeps), {
-      connection: redisConnectionOptions(process.env.REDIS_URL ?? 'redis://localhost:6379'),
+      connection: redisConnectionOptions(
+        process.env.REDIS_URL ?? 'redis://:orbitplay-dev-redis@localhost:6379',
+      ),
     });
     await worker.waitUntilReady();
     await buildWorker.waitUntilReady();

@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import type { Request } from 'express';
 import type { GameAccessRow } from '../../infra/database/schema/game-access';
-import { recordAudit } from '../../shared/audit/audit-context';
+import { omitEmail, recordAudit } from '../../shared/audit/audit-context';
 import { STUDIO_ROLES } from '../../shared/auth/roles';
 import { AppException } from '../../shared/errors/app.exception';
 import { GamesService } from '../games/games.service';
@@ -149,8 +149,8 @@ export class AccessService {
       action: 'game.access.updated',
       entity: 'game_access',
       entityId: gameId,
-      before,
-      after,
+      before: { data: before.data.map(omitEmail) },
+      after: { data: after.data.map(omitEmail) },
     });
     return after;
   }

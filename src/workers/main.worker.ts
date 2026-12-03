@@ -15,7 +15,9 @@ import { workerLogger } from './logger';
  * `pnpm dev:worker` / `pnpm start:worker`). Consumes the main BullMQ queue.
  */
 function connectionFromEnv() {
-  return redisConnectionOptions(process.env.REDIS_URL ?? 'redis://localhost:6379');
+  return redisConnectionOptions(
+    process.env.REDIS_URL ?? 'redis://:orbitplay-dev-redis@localhost:6379',
+  );
 }
 
 const RECONCILE_JOB_ID = 'reconcile-stuck-jobs';

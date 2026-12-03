@@ -30,7 +30,12 @@
       "@ffprobe-installer/linux-x64",
       "@ffprobe-installer/win32-ia32",
       "@ffprobe-installer/win32-x64"
-    ]
+    ],
+    "overrides": {
+      "engine.io@<6.6.12": "^6.6.12",
+      "ws@>=8.0.0 <8.23.0": "^8.23.0",
+      "cross-spawn@<7.1.0": "^7.1.0"
+    }
   },
   "scripts": {
     "dev": "nest start --watch",
@@ -38,7 +43,7 @@
     "build": "nest build",
     "start": "node dist/main.js",
     "start:worker": "node dist/workers/main.worker.js",
-    "lint": "eslint \"{src,test}/**/*.ts\"",
+    "lint": "eslint \"{src,test}/**/*.ts\" --max-warnings=0",
     "lint:fix": "eslint \"{src,test}/**/*.ts\" --fix",
     "format": "prettier --write \"{src,test}/**/*.ts\"",
     "typecheck": "tsc --noEmit",

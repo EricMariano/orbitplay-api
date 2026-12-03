@@ -22,7 +22,7 @@ describe('RedisThrottlerStorage against Redis (e2e)', () => {
   const run = `${Date.now()}`;
 
   beforeAll(async () => {
-    redis = new Redis(process.env.REDIS_URL ?? 'redis://localhost:6379');
+    redis = new Redis(process.env.REDIS_URL ?? 'redis://:orbitplay-dev-redis@localhost:6379');
     await redis.ping();
     storage = new RedisThrottlerStorage(redis);
   });
