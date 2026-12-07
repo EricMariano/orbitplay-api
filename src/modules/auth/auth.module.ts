@@ -18,7 +18,11 @@ import { TokenService } from './token.service';
       inject: [ConfigService],
       useFactory: (config: ConfigService) => ({
         secret: config.get<string>('jwt.accessSecret'),
-        signOptions: { expiresIn: config.get<DurationString>('jwt.accessTtl') },
+        signOptions: {
+          expiresIn: config.get<DurationString>('jwt.accessTtl'),
+          issuer: config.get<string>('jwt.issuer'),
+          audience: config.get<string>('jwt.audience'),
+        },
       }),
     }),
     ThrottlerModule.forRootAsync({

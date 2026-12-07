@@ -34,6 +34,8 @@ export class TokenService {
     return this.jwt.signAsync(payload, {
       secret: this.config.get<string>('jwt.accessSecret'),
       algorithm: JWT_ALGORITHM,
+      issuer: this.config.get<string>('jwt.issuer'),
+      audience: this.config.get<string>('jwt.audience'),
       // Duration string like "15m", validated at boot by env.schema.
       expiresIn: this.config.get<DurationString>('jwt.accessTtl'),
     });
@@ -55,6 +57,8 @@ export class TokenService {
     const token = await this.jwt.signAsync(payload, {
       secret: this.config.get<string>('jwt.refreshSecret'),
       algorithm: JWT_ALGORITHM,
+      issuer: this.config.get<string>('jwt.issuer'),
+      audience: this.config.get<string>('jwt.audience'),
       expiresIn: this.config.get<DurationString>('jwt.refreshTtl'),
     });
     const expiresAt = new Date(Date.now() + this.config.get<number>('jwt.refreshTtlMs')!);
@@ -65,6 +69,8 @@ export class TokenService {
     return this.jwt.verifyAsync<RefreshTokenPayload>(token, {
       secret: this.config.get<string>('jwt.refreshSecret'),
       algorithms: [JWT_ALGORITHM],
+      issuer: this.config.get<string>('jwt.issuer'),
+      audience: this.config.get<string>('jwt.audience'),
     });
   }
 

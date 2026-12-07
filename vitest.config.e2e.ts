@@ -22,6 +22,10 @@ export default defineConfig({
     env: {
       NODE_ENV: 'test',
       DATABASE_URL: testDatabaseUrl,
+      // Fixed JWT iss/aud (B-11): set on sign, required on verify. Pinned here
+      // so the e2e suite doesn't depend on them being present in a local .env.
+      JWT_ISSUER: 'orbitplay-api',
+      JWT_AUDIENCE: 'orbitplay-web',
       // Higher limit so multi-login functional specs don't trip the throttle;
       // the dedicated ratelimit spec still exceeds it to prove the 429.
       AUTH_THROTTLE_LIMIT: '20',

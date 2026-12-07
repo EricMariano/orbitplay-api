@@ -83,6 +83,16 @@ export const envSchema = z
     ACCESS_TOKEN_TTL: durationString,
     REFRESH_TOKEN_TTL: durationString,
 
+    /**
+     * Fixed `iss`/`aud` claims, set on every token this API signs and required
+     * on every token it verifies (access + refresh). Pinning them — alongside
+     * the HS256 algorithm — means a token minted by another service or
+     * environment that happens to share the secret is still rejected, instead
+     * of relying on the shared secret alone.
+     */
+    JWT_ISSUER: z.string().min(1, 'JWT_ISSUER is required'),
+    JWT_AUDIENCE: z.string().min(1, 'JWT_AUDIENCE is required'),
+
     STORAGE_ENDPOINT: z.string().url('STORAGE_ENDPOINT must be a URL'),
     STORAGE_BUCKET: z.string().min(1, 'STORAGE_BUCKET is required'),
     STORAGE_ACCESS_KEY: z.string().min(1, 'STORAGE_ACCESS_KEY is required'),

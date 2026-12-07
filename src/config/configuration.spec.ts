@@ -11,6 +11,8 @@ const baseEnv = {
   JWT_REFRESH_SECRET: 'b',
   ACCESS_TOKEN_TTL: '15m',
   REFRESH_TOKEN_TTL: '30d',
+  JWT_ISSUER: 'orbitplay-api',
+  JWT_AUDIENCE: 'orbitplay-web',
   STORAGE_ENDPOINT: 'http://localhost:9000',
   STORAGE_BUCKET: 'bucket',
   STORAGE_ACCESS_KEY: 'k',

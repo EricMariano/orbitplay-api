@@ -60,6 +60,9 @@ export function buildConfig(env: Env) {
       accessTtl: env.ACCESS_TOKEN_TTL,
       refreshTtl: env.REFRESH_TOKEN_TTL,
       refreshTtlMs: durationToMs(env.REFRESH_TOKEN_TTL),
+      /** Fixed iss/aud set on sign and required on verify (access + refresh). */
+      issuer: env.JWT_ISSUER,
+      audience: env.JWT_AUDIENCE,
     },
     storage: {
       endpoint: env.STORAGE_ENDPOINT,
