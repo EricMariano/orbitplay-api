@@ -5,7 +5,8 @@ import type { OrganizationRow } from '../../infra/database/schema/organizations'
 import { drainAuditDrafts } from '../../shared/audit/audit-context';
 import type { NotificationPort } from '../../shared/ports/notification.port';
 import { Role } from '../../shared/auth/roles';
-import type { AuthService } from '../auth/auth.service';
+import type { InviteService } from '../auth/invite.service';
+import type { PasswordResetService } from '../auth/password-reset.service';
 import type { PasswordService } from '../auth/password.service';
 import type { ChatRealtimeService } from '../chat/chat.realtime';
 import {
@@ -93,7 +94,8 @@ describe('OrgsService inviteMember', () => {
       repo as unknown as OrgsRepository,
       password as unknown as PasswordService,
       config as unknown as ConfigService,
-      auth as unknown as AuthService,
+      auth as unknown as InviteService,
+      auth as unknown as PasswordResetService,
       mail as unknown as NotificationPort,
       (chatRealtime = makeChatRealtime()) as unknown as ChatRealtimeService,
     );
@@ -334,7 +336,8 @@ describe('OrgsService changeMemberRole', () => {
       repo as unknown as OrgsRepository,
       { hash: vi.fn() } as unknown as PasswordService,
       { get: vi.fn() } as unknown as ConfigService,
-      { triggerPasswordReset: vi.fn() } as unknown as AuthService,
+      {} as unknown as InviteService,
+      { triggerPasswordReset: vi.fn() } as unknown as PasswordResetService,
       { sendEmail: vi.fn() } as unknown as NotificationPort,
       (chatRealtime = makeChatRealtime()) as unknown as ChatRealtimeService,
     );
@@ -420,7 +423,8 @@ describe('OrgsService changeMemberStatus', () => {
       repo as unknown as OrgsRepository,
       { hash: vi.fn() } as unknown as PasswordService,
       { get: vi.fn() } as unknown as ConfigService,
-      { triggerPasswordReset: vi.fn() } as unknown as AuthService,
+      {} as unknown as InviteService,
+      { triggerPasswordReset: vi.fn() } as unknown as PasswordResetService,
       { sendEmail: vi.fn() } as unknown as NotificationPort,
       (chatRealtime = makeChatRealtime()) as unknown as ChatRealtimeService,
     );
@@ -574,7 +578,8 @@ describe('OrgsService removeMember', () => {
       repo as unknown as OrgsRepository,
       { hash: vi.fn() } as unknown as PasswordService,
       { get: vi.fn() } as unknown as ConfigService,
-      { triggerPasswordReset: vi.fn() } as unknown as AuthService,
+      {} as unknown as InviteService,
+      { triggerPasswordReset: vi.fn() } as unknown as PasswordResetService,
       { sendEmail: vi.fn() } as unknown as NotificationPort,
       (chatRealtime = makeChatRealtime()) as unknown as ChatRealtimeService,
     );
@@ -670,7 +675,8 @@ describe('OrgsService triggerMemberPasswordReset', () => {
       repo as unknown as OrgsRepository,
       { hash: vi.fn() } as unknown as PasswordService,
       { get: vi.fn() } as unknown as ConfigService,
-      auth as unknown as AuthService,
+      auth as unknown as InviteService,
+      auth as unknown as PasswordResetService,
       { sendEmail: vi.fn() } as unknown as NotificationPort,
       (chatRealtime = makeChatRealtime()) as unknown as ChatRealtimeService,
     );
@@ -786,7 +792,8 @@ describe('OrgsService resendInvite', () => {
       repo as unknown as OrgsRepository,
       { hash: vi.fn() } as unknown as PasswordService,
       { get: vi.fn().mockReturnValue('http://localhost:5173') } as unknown as ConfigService,
-      auth as unknown as AuthService,
+      auth as unknown as InviteService,
+      auth as unknown as PasswordResetService,
       mail as unknown as NotificationPort,
       (chatRealtime = makeChatRealtime()) as unknown as ChatRealtimeService,
     );

@@ -5,11 +5,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RefreshTokenRow } from '../../infra/database/schema/refresh-tokens';
 import type { UserRow } from '../../infra/database/schema/users';
 import { drainAuditDrafts } from '../../shared/audit/audit-context';
-import type { NotificationPort } from '../../shared/ports/notification.port';
-import { AuthRepository, EmailAlreadyTakenError, type PendingInvite } from './auth.repository';
-import { AuthService, INVITE_TOKEN_TTL_MS, REFRESH_REUSE_GRACE_MS } from './auth.service';
+import { AuthRepository, EmailAlreadyTakenError } from './auth.repository';
+import { AuthService, REFRESH_REUSE_GRACE_MS } from './auth.service';
+import { IdentifierRateLimiter } from './identifier-rate-limiter';
+import type { InviteService } from './invite.service';
+import type { PasswordResetService } from './password-reset.service';
 import type { PasswordService } from './password.service';
 import type { TokenService } from './token.service';
+
+/** Collaborators extracted in B-15; the remaining AuthService specs don't exercise them. */
+const stubbedExtracted = () => ({
+  passwordReset: {} as unknown as PasswordResetService,
+  invite: {} as unknown as InviteService,
+});
 
 const USER_ID = '01920000-0000-7000-8000-0000000000c3';
 const ORG_ID = '01920000-0000-7000-8000-0000000000a9';
@@ -110,7 +118,9 @@ describe('AuthService login', () => {
       token as unknown as TokenService,
       config as unknown as ConfigService,
       redis as unknown as Redis,
-      { sendEmail: vi.fn() } as unknown as NotificationPort,
+      new IdentifierRateLimiter(redis as unknown as Redis, config as unknown as ConfigService),
+      stubbedExtracted().passwordReset,
+      stubbedExtracted().invite,
     );
     req = { headers: {} } as Request;
     res = makeRes();
@@ -302,7 +312,9 @@ describe('AuthService login backoff per (e-mail, IP) — M-06', () => {
       token as unknown as TokenService,
       config as unknown as ConfigService,
       redis as unknown as Redis,
-      { sendEmail: vi.fn() } as unknown as NotificationPort,
+      new IdentifierRateLimiter(redis as unknown as Redis, config as unknown as ConfigService),
+      stubbedExtracted().passwordReset,
+      stubbedExtracted().invite,
     );
   });
 
@@ -485,7 +497,9 @@ describe('AuthService refresh (rotation + reuse grace window)', () => {
       token as unknown as TokenService,
       config as unknown as ConfigService,
       {} as unknown as Redis,
-      { sendEmail: vi.fn() } as unknown as NotificationPort,
+      new IdentifierRateLimiter({} as unknown as Redis, config as unknown as ConfigService),
+      stubbedExtracted().passwordReset,
+      stubbedExtracted().invite,
     );
     req = { headers: {}, cookies: { refresh_token: 'presented' } } as unknown as Request;
     res = makeRes();
@@ -587,189 +601,6 @@ describe('AuthService refresh (rotation + reuse grace window)', () => {
   });
 });
 
-describe('AuthService password reset', () => {
-  let repo: {
-    findUserByEmail: ReturnType<typeof vi.fn>;
-    findUserById: ReturnType<typeof vi.fn>;
-    invalidateUnusedTokens: ReturnType<typeof vi.fn>;
-    insertPasswordResetToken: ReturnType<typeof vi.fn>;
-    isPasswordResetTokenUsable: ReturnType<typeof vi.fn>;
-    applyPasswordReset: ReturnType<typeof vi.fn>;
-    createAccount: ReturnType<typeof vi.fn>;
-    insertRefreshToken: ReturnType<typeof vi.fn>;
-  };
-  let password: {
-    hash: ReturnType<typeof vi.fn>;
-    verify: ReturnType<typeof vi.fn>;
-    verifyDummy: ReturnType<typeof vi.fn>;
-  };
-  let token: {
-    hashToken: ReturnType<typeof vi.fn>;
-    signAccessToken: ReturnType<typeof vi.fn>;
-    createRefreshToken: ReturnType<typeof vi.fn>;
-  };
-  let config: { get: ReturnType<typeof vi.fn> };
-  let redis: {
-    incr: ReturnType<typeof vi.fn>;
-    ttl: ReturnType<typeof vi.fn>;
-    expire: ReturnType<typeof vi.fn>;
-    del: ReturnType<typeof vi.fn>;
-  };
-  let mail: { sendEmail: ReturnType<typeof vi.fn> };
-  let service: AuthService;
-  let req: Request;
-
-  beforeEach(() => {
-    repo = {
-      findUserByEmail: vi.fn(),
-      findUserById: vi.fn(),
-      invalidateUnusedTokens: vi.fn().mockResolvedValue(undefined),
-      insertPasswordResetToken: vi.fn().mockResolvedValue(undefined),
-      isPasswordResetTokenUsable: vi.fn().mockResolvedValue(true),
-      applyPasswordReset: vi.fn(),
-      createAccount: vi.fn(),
-      insertRefreshToken: vi.fn().mockResolvedValue(undefined),
-    };
-    password = {
-      hash: vi.fn().mockResolvedValue('new-argon2-hash'),
-      verify: vi.fn(),
-      verifyDummy: vi.fn(),
-    };
-    token = {
-      hashToken: vi.fn((raw: string) => `hash:${raw}`),
-      signAccessToken: vi.fn().mockResolvedValue('access-token'),
-      createRefreshToken: vi.fn().mockResolvedValue({
-        token: 'refresh-raw',
-        tokenId: 'token-id',
-        familyId: 'family-id',
-        tokenHash: 'hash:refresh-raw',
-        expiresAt: new Date('2030-01-01T00:00:00.000Z'),
-      }),
-    };
-    config = {
-      get: vi.fn((key: string) => {
-        if (key === 'authThrottle.limit') return 5;
-        if (key === 'authThrottle.ttl') return 60;
-        if (key === 'auth.passwordResetTtlMs') return 3_600_000;
-        if (key === 'web.origin') return 'http://localhost:5173';
-        if (key === 'jwt.refreshTtlMs') return 7 * 24 * 60 * 60 * 1000;
-        if (key === 'isProduction') return false;
-        return undefined;
-      }),
-    };
-    redis = {
-      incr: vi.fn().mockResolvedValue(1),
-      ttl: vi.fn().mockResolvedValue(60),
-      expire: vi.fn().mockResolvedValue(1),
-      del: vi.fn().mockResolvedValue(1),
-    };
-    mail = {
-      sendEmail: vi.fn().mockResolvedValue(undefined),
-    };
-    service = new AuthService(
-      repo as unknown as AuthRepository,
-      password as unknown as PasswordService,
-      token as unknown as TokenService,
-      config as unknown as ConfigService,
-      redis as unknown as Redis,
-      mail as unknown as NotificationPort,
-    );
-    req = {} as Request;
-  });
-
-  it('admin-triggered reset shares the per-e-mail limit of "forgot"', async () => {
-    repo.findUserById.mockResolvedValue(makeUser());
-    redis.incr.mockResolvedValue(6);
-
-    await expect(service.triggerPasswordReset(USER_ID)).rejects.toMatchObject({ status: 429 });
-    expect(redis.incr).toHaveBeenCalledWith('forgot:id:studio@orbitplay.dev');
-    expect(repo.invalidateUnusedTokens).not.toHaveBeenCalled();
-    expect(mail.sendEmail).not.toHaveBeenCalled();
-  });
-
-  it('forgot: unknown email returns the generic message and sends no mail', async () => {
-    repo.findUserByEmail.mockResolvedValue(null);
-
-    const result = await service.forgotPassword({ email: 'ghost@nowhere.dev' });
-
-    expect(result.message).toBe('Se o e-mail existir, enviaremos instruções de recuperação.');
-    expect(repo.insertPasswordResetToken).not.toHaveBeenCalled();
-    expect(mail.sendEmail).not.toHaveBeenCalled();
-    expect(redis.incr).toHaveBeenCalledWith('forgot:id:ghost@nowhere.dev');
-  });
-
-  it('forgot: known email issues a hashed token and mails the raw token', async () => {
-    repo.findUserByEmail.mockResolvedValue(makeUser());
-
-    const result = await service.forgotPassword({ email: 'Studio@Orbitplay.dev' });
-
-    expect(result.message).toBe('Se o e-mail existir, enviaremos instruções de recuperação.');
-    expect(repo.invalidateUnusedTokens).toHaveBeenCalledWith(USER_ID);
-    expect(repo.insertPasswordResetToken).toHaveBeenCalledWith(
-      expect.objectContaining({
-        userId: USER_ID,
-        tokenHash: expect.stringMatching(/^hash:/),
-        expiresAt: expect.any(Date),
-      }),
-    );
-    expect(mail.sendEmail).toHaveBeenCalledWith(
-      expect.objectContaining({
-        to: 'studio@orbitplay.dev',
-        text: expect.stringContaining('/reset-password?token='),
-      }),
-    );
-    const mailed = mail.sendEmail.mock.calls[0]![0] as { text: string };
-    const match = /token=([A-Za-z0-9_-]+)/.exec(mailed.text);
-    expect(match?.[1]).toBeTruthy();
-    expect(token.hashToken).toHaveBeenCalledWith(match![1]);
-  });
-
-  // B-06: argon2 costs ~64 MiB and tens of ms; a made-up token must not.
-  it('reset: invalid/used/expired token → 422 before any argon2 hash, no audit', async () => {
-    repo.isPasswordResetTokenUsable.mockResolvedValue(false);
-
-    await expect(
-      service.resetPassword({ token: 'bad-token', password: 'NewPass99' }, req),
-    ).rejects.toMatchObject({
-      status: 422,
-      response: { fieldErrors: { token: expect.any(String) } },
-    });
-
-    expect(repo.isPasswordResetTokenUsable).toHaveBeenCalledWith('hash:bad-token');
-    expect(password.hash).not.toHaveBeenCalled();
-    expect(repo.applyPasswordReset).not.toHaveBeenCalled();
-    expect(drainAuditDrafts(req)).toHaveLength(0);
-  });
-
-  it('reset: a token consumed between the check and the update → still 422, no audit', async () => {
-    repo.isPasswordResetTokenUsable.mockResolvedValue(true);
-    repo.applyPasswordReset.mockResolvedValue(null);
-
-    await expect(
-      service.resetPassword({ token: 'raced-token', password: 'NewPass99' }, req),
-    ).rejects.toMatchObject({ status: 422 });
-
-    expect(repo.applyPasswordReset).toHaveBeenCalledWith('hash:raced-token', 'new-argon2-hash');
-    expect(drainAuditDrafts(req)).toHaveLength(0);
-  });
-
-  it('reset: success updates password, revokes sessions, and records audit', async () => {
-    repo.applyPasswordReset.mockResolvedValue(USER_ID);
-
-    const result = await service.resetPassword({ token: 'good-token', password: 'NewPass99' }, req);
-
-    expect(result.message).toBe('Senha redefinida com sucesso.');
-    expect(repo.applyPasswordReset).toHaveBeenCalledWith('hash:good-token', 'new-argon2-hash');
-    const drafts = drainAuditDrafts(req);
-    expect(drafts).toHaveLength(1);
-    expect(drafts[0]).toMatchObject({
-      action: 'auth.password_reset',
-      entity: 'users',
-      entityId: USER_ID,
-    });
-  });
-});
-
 describe('AuthService signupStudio', () => {
   let repo: {
     createAccount: ReturnType<typeof vi.fn>;
@@ -787,7 +618,6 @@ describe('AuthService signupStudio', () => {
     expire: ReturnType<typeof vi.fn>;
     del: ReturnType<typeof vi.fn>;
   };
-  let mail: { sendEmail: ReturnType<typeof vi.fn> };
   let service: AuthService;
   let req: Request;
   let res: Response;
@@ -838,14 +668,15 @@ describe('AuthService signupStudio', () => {
       expire: vi.fn().mockResolvedValue(1),
       del: vi.fn().mockResolvedValue(1),
     };
-    mail = { sendEmail: vi.fn() };
     service = new AuthService(
       repo as unknown as AuthRepository,
       password as unknown as PasswordService,
       token as unknown as TokenService,
       config as unknown as ConfigService,
       redis as unknown as Redis,
-      mail as unknown as NotificationPort,
+      new IdentifierRateLimiter(redis as unknown as Redis, config as unknown as ConfigService),
+      stubbedExtracted().passwordReset,
+      stubbedExtracted().invite,
     );
     req = { headers: {} } as Request;
     res = makeRes();
@@ -925,7 +756,6 @@ describe('AuthService signupPlayer', () => {
     expire: ReturnType<typeof vi.fn>;
     del: ReturnType<typeof vi.fn>;
   };
-  let mail: { sendEmail: ReturnType<typeof vi.fn> };
   let service: AuthService;
   let req: Request;
   let res: Response;
@@ -975,14 +805,15 @@ describe('AuthService signupPlayer', () => {
       expire: vi.fn().mockResolvedValue(1),
       del: vi.fn().mockResolvedValue(1),
     };
-    mail = { sendEmail: vi.fn() };
     service = new AuthService(
       repo as unknown as AuthRepository,
       password as unknown as PasswordService,
       token as unknown as TokenService,
       config as unknown as ConfigService,
       redis as unknown as Redis,
-      mail as unknown as NotificationPort,
+      new IdentifierRateLimiter(redis as unknown as Redis, config as unknown as ConfigService),
+      stubbedExtracted().passwordReset,
+      stubbedExtracted().invite,
     );
     req = { headers: {} } as Request;
     res = makeRes();
@@ -1077,7 +908,9 @@ describe('AuthService checkSignupAvailability', () => {
       {} as unknown as TokenService,
       config as unknown as ConfigService,
       redis as unknown as Redis,
-      { sendEmail: vi.fn() } as unknown as NotificationPort,
+      new IdentifierRateLimiter(redis as unknown as Redis, config as unknown as ConfigService),
+      stubbedExtracted().passwordReset,
+      stubbedExtracted().invite,
     );
   });
 
@@ -1107,260 +940,5 @@ describe('AuthService checkSignupAvailability', () => {
       status: 429,
     });
     expect(repo.emailExists).not.toHaveBeenCalled();
-  });
-});
-
-describe('AuthService invites (explicit acceptance)', () => {
-  const MEMBERSHIP_ID = '01920000-0000-7000-8000-0000000000d7';
-  const INVITED_ID = '01920000-0000-7000-8000-0000000000c8';
-
-  let repo: {
-    replaceInviteToken: ReturnType<typeof vi.fn>;
-    findPendingInviteByTokenHash: ReturnType<typeof vi.fn>;
-    findActiveMemberships: ReturnType<typeof vi.fn>;
-    acceptInvite: ReturnType<typeof vi.fn>;
-  };
-  let password: { hash: ReturnType<typeof vi.fn>; verify: ReturnType<typeof vi.fn> };
-  let redis: {
-    incr: ReturnType<typeof vi.fn>;
-    ttl: ReturnType<typeof vi.fn>;
-    expire: ReturnType<typeof vi.fn>;
-    del: ReturnType<typeof vi.fn>;
-  };
-  let service: AuthService;
-  let req: Request;
-
-  function pendingInvite(overrides: Partial<PendingInvite> = {}): PendingInvite {
-    return {
-      inviteTokenId: 'invite-token-id',
-      membershipId: MEMBERSHIP_ID,
-      organizationId: ORG_ID,
-      organizationName: 'Studio A',
-      role: 'studio',
-      userId: INVITED_ID,
-      email: 'convidado@estudio.dev',
-      passwordHash: 'stored-hash',
-      birthdate: null,
-      ...overrides,
-    };
-  }
-
-  beforeEach(() => {
-    repo = {
-      replaceInviteToken: vi.fn().mockResolvedValue(undefined),
-      findPendingInviteByTokenHash: vi.fn().mockResolvedValue(pendingInvite()),
-      findActiveMemberships: vi.fn().mockResolvedValue([]),
-      acceptInvite: vi.fn().mockResolvedValue(true),
-    };
-    password = {
-      hash: vi.fn().mockResolvedValue('new-hash'),
-      verify: vi.fn().mockResolvedValue(true),
-    };
-    redis = {
-      incr: vi.fn().mockResolvedValue(1),
-      ttl: vi.fn().mockResolvedValue(60),
-      expire: vi.fn().mockResolvedValue(1),
-      del: vi.fn().mockResolvedValue(1),
-    };
-    const config = {
-      get: vi.fn((key: string) => {
-        if (key === 'authThrottle.limit') return 5;
-        if (key === 'authThrottle.ttl') return 60;
-        return undefined;
-      }),
-    };
-    service = new AuthService(
-      repo as unknown as AuthRepository,
-      password as unknown as PasswordService,
-      { hashToken: vi.fn((raw: string) => `hash:${raw}`) } as unknown as TokenService,
-      config as unknown as ConfigService,
-      redis as unknown as Redis,
-      { sendEmail: vi.fn() } as unknown as NotificationPort,
-    );
-    req = {} as Request;
-  });
-
-  it('issues a random token valid for 7 days, storing only its hash', async () => {
-    const before = Date.now();
-    const raw = await service.issueInviteToken(MEMBERSHIP_ID, ORG_ID);
-
-    expect(raw).toMatch(/^[A-Za-z0-9_-]{43}$/);
-    const stored = repo.replaceInviteToken.mock.calls[0]![0] as {
-      tokenHash: string;
-      expiresAt: Date;
-      membershipId: string;
-      organizationId: string;
-    };
-    expect(stored).toMatchObject({
-      membershipId: MEMBERSHIP_ID,
-      organizationId: ORG_ID,
-      tokenHash: `hash:${raw}`,
-    });
-    expect(stored.expiresAt.getTime()).toBeGreaterThanOrEqual(before + INVITE_TOKEN_TTL_MS);
-    expect(INVITE_TOKEN_TTL_MS).toBe(7 * 24 * 60 * 60 * 1000);
-  });
-
-  it('a resend shares the per-e-mail mail budget (429 past it)', async () => {
-    redis.incr.mockResolvedValue(6);
-
-    await expect(
-      service.reissueInviteToken(MEMBERSHIP_ID, ORG_ID, 'Convidado@Estudio.dev'),
-    ).rejects.toMatchObject({ status: 429 });
-    expect(redis.incr).toHaveBeenCalledWith('forgot:id:convidado@estudio.dev');
-    expect(repo.replaceInviteToken).not.toHaveBeenCalled();
-  });
-
-  describe('preview', () => {
-    it('shows a new account (created by the invite) as needing password and birthdate', async () => {
-      await expect(service.previewInvite('tok')).resolves.toEqual({
-        organizationName: 'Studio A',
-        role: 'studio',
-        email: 'convidado@estudio.dev',
-        accountExists: false,
-        birthdateRequired: true,
-      });
-      expect(repo.findPendingInviteByTokenHash).toHaveBeenCalledWith('hash:tok');
-    });
-
-    it('treats an account with a birthdate (signed up) as existing', async () => {
-      repo.findPendingInviteByTokenHash.mockResolvedValue(
-        pendingInvite({ birthdate: '1990-01-01' }),
-      );
-      await expect(service.previewInvite('tok')).resolves.toMatchObject({
-        accountExists: true,
-        birthdateRequired: false,
-      });
-    });
-
-    it('treats an account already active in another org as existing', async () => {
-      repo.findActiveMemberships.mockResolvedValue([
-        { organizationId: 'other', organizationName: 'Outra', roleKey: 'player' },
-      ]);
-      await expect(service.previewInvite('tok')).resolves.toMatchObject({
-        accountExists: true,
-        birthdateRequired: true,
-      });
-    });
-
-    it('answers 422 (token) for an unknown, used or expired token', async () => {
-      repo.findPendingInviteByTokenHash.mockResolvedValue(null);
-      await expect(service.previewInvite('nope')).rejects.toMatchObject({ status: 422 });
-    });
-  });
-
-  describe('accept — account created by the invite', () => {
-    it('sets password + birthdate and activates the membership', async () => {
-      const result = await service.acceptInvite(
-        { token: 'tok', password: 'NovaSenha1', birthdate: '1995-06-15' },
-        req,
-      );
-
-      expect(result).toMatchObject({
-        email: 'convidado@estudio.dev',
-        organizationName: 'Studio A',
-      });
-      expect(password.hash).toHaveBeenCalledWith('NovaSenha1');
-      expect(repo.acceptInvite).toHaveBeenCalledWith({
-        tokenHash: 'hash:tok',
-        membershipId: MEMBERSHIP_ID,
-        userId: INVITED_ID,
-        passwordHash: 'new-hash',
-        birthdate: '1995-06-15',
-      });
-      expect(drainAuditDrafts(req)[0]).toMatchObject({
-        action: 'org.invite_accepted',
-        entityId: INVITED_ID,
-        after: { status: 'active', organizationId: ORG_ID, accountCreated: true },
-      });
-    });
-
-    it('requires a birthdate and enforces 18+', async () => {
-      await expect(
-        service.acceptInvite({ token: 'tok', password: 'NovaSenha1' }, req),
-      ).rejects.toMatchObject({ status: 422 });
-      await expect(
-        service.acceptInvite(
-          { token: 'tok', password: 'NovaSenha1', birthdate: '2015-01-01' },
-          req,
-        ),
-      ).rejects.toMatchObject({ status: 422 });
-      expect(repo.acceptInvite).not.toHaveBeenCalled();
-    });
-
-    it('requires a password', async () => {
-      await expect(
-        service.acceptInvite({ token: 'tok', birthdate: '1995-06-15' }, req),
-      ).rejects.toMatchObject({ status: 422 });
-      expect(repo.acceptInvite).not.toHaveBeenCalled();
-    });
-  });
-
-  describe('accept — existing account', () => {
-    beforeEach(() => {
-      repo.findPendingInviteByTokenHash.mockResolvedValue(
-        pendingInvite({ birthdate: '1990-01-01' }),
-      );
-    });
-
-    it('accepts with the CURRENT password and never changes it', async () => {
-      await service.acceptInvite(
-        { token: 'tok', currentPassword: 'Atual123', password: 'TentaTrocar1' },
-        req,
-      );
-
-      expect(password.verify).toHaveBeenCalledWith('stored-hash', 'Atual123');
-      expect(password.hash).not.toHaveBeenCalled();
-      expect(repo.acceptInvite).toHaveBeenCalledWith(
-        expect.objectContaining({ passwordHash: undefined, birthdate: undefined }),
-      );
-    });
-
-    it('refuses a token holder who does not know the password — no takeover', async () => {
-      password.verify.mockResolvedValue(false);
-
-      await expect(
-        service.acceptInvite({ token: 'tok', currentPassword: 'chute' }, req),
-      ).rejects.toMatchObject({ status: 422 });
-      await expect(
-        service.acceptInvite({ token: 'tok', password: 'NovaSenha1' }, req),
-      ).rejects.toMatchObject({ status: 422 });
-      expect(repo.acceptInvite).not.toHaveBeenCalled();
-      expect(redis.incr).toHaveBeenCalledWith('invite:id:convidado@estudio.dev');
-    });
-
-    it('throttles password guesses per e-mail', async () => {
-      redis.incr.mockResolvedValue(6);
-      await expect(
-        service.acceptInvite({ token: 'tok', currentPassword: 'chute' }, req),
-      ).rejects.toMatchObject({ status: 429 });
-      expect(password.verify).not.toHaveBeenCalled();
-    });
-
-    it('still collects a missing birthdate (18+) from an existing account', async () => {
-      repo.findPendingInviteByTokenHash.mockResolvedValue(pendingInvite({ birthdate: null }));
-      repo.findActiveMemberships.mockResolvedValue([
-        { organizationId: 'other', organizationName: 'Outra', roleKey: 'studio' },
-      ]);
-
-      await expect(
-        service.acceptInvite({ token: 'tok', currentPassword: 'Atual123' }, req),
-      ).rejects.toMatchObject({ status: 422 });
-
-      await service.acceptInvite(
-        { token: 'tok', currentPassword: 'Atual123', birthdate: '1990-02-02' },
-        req,
-      );
-      expect(repo.acceptInvite).toHaveBeenCalledWith(
-        expect.objectContaining({ birthdate: '1990-02-02', passwordHash: undefined }),
-      );
-    });
-  });
-
-  it('answers 422 when the token was consumed concurrently', async () => {
-    repo.acceptInvite.mockResolvedValue(false);
-    await expect(
-      service.acceptInvite({ token: 'tok', password: 'NovaSenha1', birthdate: '1995-06-15' }, req),
-    ).rejects.toMatchObject({ status: 422 });
-    expect(drainAuditDrafts(req)).toHaveLength(0);
   });
 });

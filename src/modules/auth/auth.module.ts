@@ -7,6 +7,9 @@ import { RedisThrottlerStorage } from '../../infra/redis/redis-throttler.storage
 import { AuthController } from './auth.controller';
 import { AuthRepository } from './auth.repository';
 import { AuthService } from './auth.service';
+import { IdentifierRateLimiter } from './identifier-rate-limiter';
+import { InviteService } from './invite.service';
+import { PasswordResetService } from './password-reset.service';
 import { PasswordService } from './password.service';
 import { TokenService } from './token.service';
 
@@ -47,7 +50,17 @@ import { TokenService } from './token.service';
     }),
   ],
   controllers: [AuthController],
-  providers: [AuthService, AuthRepository, PasswordService, TokenService],
-  exports: [JwtModule, PasswordService, AuthService],
+  providers: [
+    AuthService,
+    AuthRepository,
+    PasswordService,
+    TokenService,
+    IdentifierRateLimiter,
+    InviteService,
+    PasswordResetService,
+  ],
+  // InviteService and PasswordResetService are exported so OrgsService depends
+  // on just those (B-15) instead of the whole AuthService.
+  exports: [JwtModule, PasswordService, AuthService, InviteService, PasswordResetService],
 })
 export class AuthModule {}
