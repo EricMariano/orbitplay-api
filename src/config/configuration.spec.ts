@@ -102,6 +102,30 @@ describe('buildConfig — clamd', () => {
   });
 });
 
+describe('buildConfig — database pool', () => {
+  it('defaults to the previous fixed pool (10 / 30s / no lifetime)', () => {
+    expect(buildConfig(validateEnv({ ...baseEnv })).database.pool).toEqual({
+      max: 10,
+      idleTimeout: 30,
+      maxLifetime: 0,
+    });
+  });
+
+  it('passes configured pool values through', () => {
+    const env = validateEnv({
+      ...baseEnv,
+      DATABASE_POOL_MAX: '25',
+      DATABASE_POOL_IDLE_TIMEOUT: '45',
+      DATABASE_POOL_MAX_LIFETIME: '1800',
+    });
+    expect(buildConfig(env).database.pool).toEqual({
+      max: 25,
+      idleTimeout: 45,
+      maxLifetime: 1800,
+    });
+  });
+});
+
 describe('buildConfig — trust proxy', () => {
   it('trusts no proxy unless TRUST_PROXY says how many hops', () => {
     expect(buildConfig(validateEnv({ ...baseEnv })).http.trustProxy).toBe(false);
