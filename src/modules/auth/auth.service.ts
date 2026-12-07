@@ -9,7 +9,7 @@ import type {
   NewRefreshTokenRow,
   RefreshTokenRow,
 } from '../../infra/database/schema/refresh-tokens';
-import { recordAudit } from '../../shared/audit/audit-context';
+import { recordAudit, type AuditEntryDraft } from '../../shared/audit/audit-context';
 import { AppException } from '../../shared/errors/app.exception';
 import { ErrorCode } from '../../shared/errors/error-envelope';
 import { NOTIFICATION_PORT, type NotificationPort } from '../../shared/ports/notification.port';
@@ -37,7 +37,13 @@ import type {
   SignupPlayerInput,
   SignupStudioInput,
 } from './dto/auth.dto';
-import { AuthRepository, EmailAlreadyTakenError, type PendingInvite } from './auth.repository';
+import {
+  AuthRepository,
+  EmailAlreadyTakenError,
+  type CreatedAccount,
+  type PendingInvite,
+  type SignupRole,
+} from './auth.repository';
 import { PasswordService } from './password.service';
 import { TokenService } from './token.service';
 
@@ -48,6 +54,18 @@ const GENERIC_RESET_TOKEN_ERROR = 'Token inválido ou expirado';
 const UNDERAGE_MESSAGE = 'É necessário ter 18 anos ou mais para se cadastrar';
 const EMAIL_TAKEN_MESSAGE = 'E-mail já cadastrado';
 const GENERIC_INVITE_TOKEN_ERROR = 'Convite inválido ou expirado';
+
+/**
+ * What distinguishes one signup path from the other: the role, how the
+ * organization is named and slugged (given the freshly minted org id) and the
+ * audit record to write. The shared `signup` flow takes care of the rest.
+ */
+interface SignupSpec {
+  role: SignupRole;
+  organizationName: (organizationId: string) => string;
+  organizationSlug: (organizationId: string) => string;
+  audit: (created: CreatedAccount) => AuditEntryDraft;
+}
 /** Same text the old per-e-mail limit used — said alike for unknown e-mails (RN-02). */
 const LOGIN_BACKOFF_MESSAGE = 'Muitas tentativas para esta conta. Tente novamente em instantes.';
 
@@ -517,57 +535,28 @@ export class AuthService {
   /**
    * Studio onboarding (ORB-M1-02 / DECISIONS.md §1.1): create user + org +
    * owner membership in one transaction, then open a session (same shape as
-   * login). Age 18+ is enforced server-side (§1.4).
+   * login). Age 18+ is enforced server-side (§1.4). The organization is the
+   * one the signup form names.
    */
   async signupStudio(dto: SignupStudioInput, req: Request, res: Response): Promise<LoginResponse> {
-    if (!isAtLeast18(dto.birthdate)) {
-      throw AppException.validation(UNDERAGE_MESSAGE, { birthdate: UNDERAGE_MESSAGE });
-    }
-
-    const email = dto.email.toLowerCase().trim();
-    const passwordHash = await this.password.hash(dto.password);
-    const userId = newId();
-    const organizationId = newId();
-    const organizationSlug = slugifyOrgName(dto.organizationName, organizationId);
-
-    let created;
-    try {
-      created = await this.repo.createStudioAccount({
-        userId,
-        email,
-        passwordHash,
-        displayName: dto.displayName.trim(),
-        birthdate: dto.birthdate,
-        organizationId,
-        organizationName: dto.organizationName.trim(),
-        organizationSlug,
-      });
-    } catch (err) {
-      if (err instanceof EmailAlreadyTakenError) {
-        throw AppException.conflict(EMAIL_TAKEN_MESSAGE);
-      }
-      throw err;
-    }
-
-    recordAudit(req, {
-      action: 'auth.signup_studio',
-      entity: 'organizations',
-      entityId: created.organizationId,
-      before: null,
-      after: {
-        userId: created.userId,
-        organizationName: created.organizationName,
-        role: created.role,
-      },
-    });
-
-    return this.issueSession(
+    const organizationName = dto.organizationName.trim();
+    return this.signup(
+      dto,
       {
-        userId: created.userId,
-        email: created.email,
-        displayName: created.displayName,
-        organizationId: created.organizationId,
-        role: created.role,
+        role: 'owner',
+        organizationName: () => organizationName,
+        organizationSlug: (orgId) => slugifyOrgName(dto.organizationName, orgId),
+        audit: (created) => ({
+          action: 'auth.signup_studio',
+          entity: 'organizations',
+          entityId: created.organizationId,
+          before: null,
+          after: {
+            userId: created.userId,
+            organizationName: created.organizationName,
+            role: created.role,
+          },
+        }),
       },
       req,
       res,
@@ -577,9 +566,48 @@ export class AuthService {
   /**
    * Player onboarding (ORB-M1-03): create user + personal org + player
    * membership in one transaction, then open a session. Age 18+ is enforced
-   * server-side (DECISIONS.md §1.4). Role in the token is `player` (not owner).
+   * server-side (DECISIONS.md §1.4). Role in the token is `player` (not owner)
+   * and the org is a personal one named after the player.
    */
   async signupPlayer(dto: SignupPlayerInput, req: Request, res: Response): Promise<LoginResponse> {
+    const displayName = dto.displayName.trim();
+    return this.signup(
+      dto,
+      {
+        role: 'player',
+        organizationName: () => `Conta de ${displayName}`,
+        organizationSlug: (orgId) => `player-${orgId.replace(/-/g, '')}`,
+        audit: (created) => ({
+          action: 'auth.signup_player',
+          entity: 'users',
+          entityId: created.userId,
+          before: null,
+          after: {
+            userId: created.userId,
+            organizationId: created.organizationId,
+            organizationName: created.organizationName,
+            role: created.role,
+          },
+        }),
+      },
+      req,
+      res,
+    );
+  }
+
+  /**
+   * Shared signup flow for both onboarding paths. The two differ only in the
+   * role, how the organization is named/slugged and the audit record — all
+   * supplied by `spec`. Everything else (age gate, password hashing, id
+   * minting, the create transaction, EmailAlreadyTaken → 409 mapping and the
+   * issued session) is identical, so it lives here once.
+   */
+  private async signup(
+    dto: SignupStudioInput | SignupPlayerInput,
+    spec: SignupSpec,
+    req: Request,
+    res: Response,
+  ): Promise<LoginResponse> {
     if (!isAtLeast18(dto.birthdate)) {
       throw AppException.validation(UNDERAGE_MESSAGE, { birthdate: UNDERAGE_MESSAGE });
     }
@@ -589,20 +617,19 @@ export class AuthService {
     const passwordHash = await this.password.hash(dto.password);
     const userId = newId();
     const organizationId = newId();
-    const organizationName = `Conta de ${displayName}`;
-    const organizationSlug = `player-${organizationId.replace(/-/g, '')}`;
 
     let created;
     try {
-      created = await this.repo.createPlayerAccount({
+      created = await this.repo.createAccount({
         userId,
         email,
         passwordHash,
         displayName,
         birthdate: dto.birthdate,
         organizationId,
-        organizationName,
-        organizationSlug,
+        organizationName: spec.organizationName(organizationId),
+        organizationSlug: spec.organizationSlug(organizationId),
+        role: spec.role,
       });
     } catch (err) {
       if (err instanceof EmailAlreadyTakenError) {
@@ -611,18 +638,7 @@ export class AuthService {
       throw err;
     }
 
-    recordAudit(req, {
-      action: 'auth.signup_player',
-      entity: 'users',
-      entityId: created.userId,
-      before: null,
-      after: {
-        userId: created.userId,
-        organizationId: created.organizationId,
-        organizationName: created.organizationName,
-        role: created.role,
-      },
-    });
+    recordAudit(req, spec.audit(created));
 
     return this.issueSession(
       {

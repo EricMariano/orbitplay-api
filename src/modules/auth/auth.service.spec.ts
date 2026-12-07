@@ -595,7 +595,7 @@ describe('AuthService password reset', () => {
     insertPasswordResetToken: ReturnType<typeof vi.fn>;
     isPasswordResetTokenUsable: ReturnType<typeof vi.fn>;
     applyPasswordReset: ReturnType<typeof vi.fn>;
-    createStudioAccount: ReturnType<typeof vi.fn>;
+    createAccount: ReturnType<typeof vi.fn>;
     insertRefreshToken: ReturnType<typeof vi.fn>;
   };
   let password: {
@@ -627,7 +627,7 @@ describe('AuthService password reset', () => {
       insertPasswordResetToken: vi.fn().mockResolvedValue(undefined),
       isPasswordResetTokenUsable: vi.fn().mockResolvedValue(true),
       applyPasswordReset: vi.fn(),
-      createStudioAccount: vi.fn(),
+      createAccount: vi.fn(),
       insertRefreshToken: vi.fn().mockResolvedValue(undefined),
     };
     password = {
@@ -772,7 +772,7 @@ describe('AuthService password reset', () => {
 
 describe('AuthService signupStudio', () => {
   let repo: {
-    createStudioAccount: ReturnType<typeof vi.fn>;
+    createAccount: ReturnType<typeof vi.fn>;
     insertRefreshToken: ReturnType<typeof vi.fn>;
   };
   let password: { hash: ReturnType<typeof vi.fn> };
@@ -802,7 +802,7 @@ describe('AuthService signupStudio', () => {
 
   beforeEach(() => {
     repo = {
-      createStudioAccount: vi.fn().mockResolvedValue({
+      createAccount: vi.fn().mockResolvedValue({
         userId: USER_ID,
         email: 'new.studio@example.com',
         displayName: 'Nova Studio',
@@ -856,12 +856,12 @@ describe('AuthService signupStudio', () => {
       service.signupStudio({ ...validDto, birthdate: '2015-01-01' }, req, res),
     ).rejects.toMatchObject({ status: 422 });
 
-    expect(repo.createStudioAccount).not.toHaveBeenCalled();
+    expect(repo.createAccount).not.toHaveBeenCalled();
     expect(password.hash).not.toHaveBeenCalled();
   });
 
   it('maps EmailAlreadyTakenError to 409 conflict', async () => {
-    repo.createStudioAccount.mockRejectedValue(new EmailAlreadyTakenError());
+    repo.createAccount.mockRejectedValue(new EmailAlreadyTakenError());
 
     await expect(service.signupStudio(validDto, req, res)).rejects.toMatchObject({
       status: 409,
@@ -870,16 +870,17 @@ describe('AuthService signupStudio', () => {
     expect(password.hash).toHaveBeenCalledWith('SecurePass1');
   });
 
-  it('creates the account with lowercased email and issues a session', async () => {
+  it('creates the account with lowercased email, owner role, and issues a session', async () => {
     const result = await service.signupStudio(validDto, req, res);
 
-    expect(repo.createStudioAccount).toHaveBeenCalledWith(
+    expect(repo.createAccount).toHaveBeenCalledWith(
       expect.objectContaining({
         email: 'new.studio@example.com',
         displayName: 'Nova Studio',
         organizationName: 'Nova Games',
         birthdate: '1995-06-15',
         passwordHash: 'hashed-password',
+        role: 'owner',
       }),
     );
     expect(result.accessToken).toBe('access-token');
@@ -909,7 +910,7 @@ describe('AuthService signupStudio', () => {
 
 describe('AuthService signupPlayer', () => {
   let repo: {
-    createPlayerAccount: ReturnType<typeof vi.fn>;
+    createAccount: ReturnType<typeof vi.fn>;
     insertRefreshToken: ReturnType<typeof vi.fn>;
   };
   let password: { hash: ReturnType<typeof vi.fn> };
@@ -938,7 +939,7 @@ describe('AuthService signupPlayer', () => {
 
   beforeEach(() => {
     repo = {
-      createPlayerAccount: vi.fn().mockResolvedValue({
+      createAccount: vi.fn().mockResolvedValue({
         userId: USER_ID,
         email: 'new.player@example.com',
         displayName: 'Nova Player',
@@ -992,12 +993,12 @@ describe('AuthService signupPlayer', () => {
       service.signupPlayer({ ...validDto, birthdate: '2015-01-01' }, req, res),
     ).rejects.toMatchObject({ status: 422 });
 
-    expect(repo.createPlayerAccount).not.toHaveBeenCalled();
+    expect(repo.createAccount).not.toHaveBeenCalled();
     expect(password.hash).not.toHaveBeenCalled();
   });
 
   it('maps EmailAlreadyTakenError to 409 conflict', async () => {
-    repo.createPlayerAccount.mockRejectedValue(new EmailAlreadyTakenError());
+    repo.createAccount.mockRejectedValue(new EmailAlreadyTakenError());
 
     await expect(service.signupPlayer(validDto, req, res)).rejects.toMatchObject({
       status: 409,
@@ -1006,16 +1007,17 @@ describe('AuthService signupPlayer', () => {
     expect(password.hash).toHaveBeenCalledWith('SecurePass1');
   });
 
-  it('creates the account with lowercased email and issues a session', async () => {
+  it('creates the account with lowercased email, player role, personal org, and issues a session', async () => {
     const result = await service.signupPlayer(validDto, req, res);
 
-    expect(repo.createPlayerAccount).toHaveBeenCalledWith(
+    expect(repo.createAccount).toHaveBeenCalledWith(
       expect.objectContaining({
         email: 'new.player@example.com',
         displayName: 'Nova Player',
         organizationName: 'Conta de Nova Player',
         birthdate: '1995-06-15',
         passwordHash: 'hashed-password',
+        role: 'player',
         organizationSlug: expect.stringMatching(/^player-[a-f0-9]{32}$/),
       }),
     );

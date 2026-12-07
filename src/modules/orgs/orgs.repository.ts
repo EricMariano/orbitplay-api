@@ -2,6 +2,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import { and, desc, eq, ilike, inArray, isNull, lt, or, sql } from 'drizzle-orm';
 import { DRIZZLE, type Database } from '../../infra/database/database.module';
 import { AppException } from '../../shared/errors/app.exception';
+import { isUniqueViolation } from '../../shared/errors/unique-violation';
 import { newId } from '../../infra/database/schema/_helpers';
 import { memberships } from '../../infra/database/schema/memberships';
 import { organizations, type OrganizationRow } from '../../infra/database/schema/organizations';
@@ -135,27 +136,6 @@ export class PendingInviteError extends Error {
     );
     this.name = 'PendingInviteError';
   }
-}
-
-function isUniqueViolation(err: unknown, constraint: string): boolean {
-  const candidates: unknown[] = [err];
-  if (err && typeof err === 'object' && 'cause' in err) {
-    candidates.push((err as { cause: unknown }).cause);
-  }
-
-  for (const candidate of candidates) {
-    if (!candidate || typeof candidate !== 'object') continue;
-    const e = candidate as {
-      code?: string;
-      constraint_name?: string;
-      constraint?: string;
-      message?: string;
-    };
-    if (e.code !== '23505') continue;
-    if (e.constraint_name === constraint || e.constraint === constraint) return true;
-    if (typeof e.message === 'string' && e.message.includes(`"${constraint}"`)) return true;
-  }
-  return false;
 }
 
 /**

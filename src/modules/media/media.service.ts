@@ -12,6 +12,7 @@ import {
 } from '../../infra/queue/queue.constants';
 import { REDIS_CLIENT } from '../../infra/redis/redis.module';
 import { AppException } from '../../shared/errors/app.exception';
+import { isUniqueViolation } from '../../shared/errors/unique-violation';
 import { QUEUE_PORT, type QueuePort } from '../../shared/ports/queue.port';
 import { STORAGE_PORT, type StoragePort } from '../../shared/ports/storage.port';
 import { createdAtFromUuidV7 } from '../../shared/util/uuid';
@@ -540,13 +541,7 @@ function assertAcceptsNewRecording(session: PlayerSession, now: number = Date.no
 
 /** 23505 on `session_recordings_storage_key_unique` (Drizzle wraps the PostgresError in `.cause`). */
 function isStorageKeyConflict(err: unknown): boolean {
-  for (const candidate of [err, (err as { cause?: unknown } | null)?.cause]) {
-    const pg = candidate as { code?: string; constraint_name?: string } | null | undefined;
-    if (pg?.code === '23505' && pg.constraint_name === 'session_recordings_storage_key_unique') {
-      return true;
-    }
-  }
-  return false;
+  return isUniqueViolation(err, 'session_recordings_storage_key_unique');
 }
 
 function storageKeyBelongsToSession(

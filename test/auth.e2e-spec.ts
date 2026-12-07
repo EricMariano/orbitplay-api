@@ -486,6 +486,16 @@ describe('Auth (e2e)', () => {
       expect(me.body.email).toBe(email);
       expect(me.body.role).toBe('player');
 
+      // The player gets a personal org named after them (DECISIONS.md §1.1),
+      // with a `player-<uuid>` slug — behaviour the signup refactor preserves.
+      const org = await request(app.getHttpServer())
+        .get('/orgs/current')
+        .set('Authorization', `Bearer ${res.body.accessToken}`);
+      expect(org.status).toBe(200);
+      expect(org.body.name).toBe('Conta de Ana Tester');
+      expect(org.body.id).toBe(res.body.user.organizationId);
+      expect(org.body.slug).toMatch(/^player-[0-9a-f]{32}$/);
+
       const login = await request(app.getHttpServer())
         .post('/auth/login')
         .send({ email, password });

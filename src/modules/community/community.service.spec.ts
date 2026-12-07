@@ -302,7 +302,10 @@ describe('CommunityService', () => {
 
     it('409s on a duplicate review (unique violation)', async () => {
       repo.hasValidSessionForGame.mockResolvedValue(true);
-      repo.createReview.mockRejectedValue({ code: '23505' });
+      repo.createReview.mockRejectedValue({
+        code: '23505',
+        constraint_name: 'game_reviews_unique',
+      });
 
       await expect(service.createReview(GAME_ID, makeUser(), { rating: 4 })).rejects.toMatchObject({
         status: 409,

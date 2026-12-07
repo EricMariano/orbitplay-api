@@ -3,6 +3,7 @@ import type { Redis } from 'ioredis';
 import { REDIS_CLIENT } from '../../infra/redis/redis.module';
 import { sessionValidateJobId, JobName } from '../../infra/queue/queue.constants';
 import { AppException } from '../../shared/errors/app.exception';
+import { isUniqueViolation } from '../../shared/errors/unique-violation';
 import { QUEUE_PORT, type QueuePort } from '../../shared/ports/queue.port';
 import { STORAGE_PORT, type StoragePort } from '../../shared/ports/storage.port';
 import { BuildsRepository } from '../builds/builds.repository';
@@ -270,7 +271,7 @@ export class SessionsService {
     try {
       response = await this.repo.insertFormResponse(sessionId, idempotencyKey, answers);
     } catch (err) {
-      if (isUniqueViolation(err)) {
+      if (isUniqueViolation(err, 'form_responses_session_unique')) {
         throw AppException.conflict('Avaliação já enviada para esta sessão');
       }
       throw err;
@@ -352,10 +353,4 @@ function toQuestionView(q: FormQuestionWithOptions) {
     scaleMinLabel: q.scaleMinLabel,
     scaleMaxLabel: q.scaleMaxLabel,
   };
-}
-
-function isUniqueViolation(err: unknown): boolean {
-  const code = (err as { code?: string } | null)?.code;
-  const causeCode = (err as { cause?: { code?: string } } | null)?.cause?.code;
-  return code === '23505' || causeCode === '23505';
 }

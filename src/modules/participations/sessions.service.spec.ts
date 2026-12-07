@@ -315,7 +315,10 @@ describe('SessionsService', () => {
     it('409s on a duplicate submit (unique violation)', async () => {
       repo.getSessionForUserOrThrow.mockResolvedValue(makeSession());
       repo.findFormQuestions.mockResolvedValue(questions);
-      repo.insertFormResponse.mockRejectedValue({ code: '23505' });
+      repo.insertFormResponse.mockRejectedValue({
+        code: '23505',
+        constraint_name: 'form_responses_session_unique',
+      });
 
       await expect(
         service.submitFormResponse(
