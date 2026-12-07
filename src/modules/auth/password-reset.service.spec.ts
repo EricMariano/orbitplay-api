@@ -9,6 +9,7 @@ import { AuthRepository } from './auth.repository';
 import { IdentifierRateLimiter } from './identifier-rate-limiter';
 import { PasswordResetService } from './password-reset.service';
 import type { PasswordService } from './password.service';
+import type { TokenRevocationService } from './token-revocation.service';
 import type { TokenService } from './token.service';
 
 const USER_ID = '01920000-0000-7000-8000-0000000000c3';
@@ -48,6 +49,7 @@ describe('PasswordResetService', () => {
     del: ReturnType<typeof vi.fn>;
   };
   let mail: { sendEmail: ReturnType<typeof vi.fn> };
+  let revocation: { revokeUserTokens: ReturnType<typeof vi.fn> };
   let service: PasswordResetService;
   let req: Request;
 
@@ -78,6 +80,7 @@ describe('PasswordResetService', () => {
       del: vi.fn().mockResolvedValue(1),
     };
     mail = { sendEmail: vi.fn().mockResolvedValue(undefined) };
+    revocation = { revokeUserTokens: vi.fn().mockResolvedValue(undefined) };
     const limiter = new IdentifierRateLimiter(
       redis as unknown as Redis,
       config as unknown as ConfigService,
@@ -86,6 +89,7 @@ describe('PasswordResetService', () => {
       repo as unknown as AuthRepository,
       password as unknown as PasswordService,
       token as unknown as TokenService,
+      revocation as unknown as TokenRevocationService,
       config as unknown as ConfigService,
       limiter,
       mail as unknown as NotificationPort,
@@ -176,6 +180,8 @@ describe('PasswordResetService', () => {
 
     expect(result.message).toBe('Senha redefinida com sucesso.');
     expect(repo.applyPasswordReset).toHaveBeenCalledWith('hash:good-token', 'new-argon2-hash');
+    // B-02: the access tokens already issued are revoked too, not just refresh.
+    expect(revocation.revokeUserTokens).toHaveBeenCalledWith(USER_ID);
     const drafts = drainAuditDrafts(req);
     expect(drafts).toHaveLength(1);
     expect(drafts[0]).toMatchObject({

@@ -10,6 +10,7 @@ import { AuthRepository } from './auth.repository';
 import type { ForgotPasswordDto, ResetPasswordDto } from './dto/auth.dto';
 import { IdentifierRateLimiter } from './identifier-rate-limiter';
 import { PasswordService } from './password.service';
+import { TokenRevocationService } from './token-revocation.service';
 import { TokenService } from './token.service';
 
 const GENERIC_FORGOT_MESSAGE = 'Se o e-mail existir, enviaremos instruções de recuperação.';
@@ -28,6 +29,7 @@ export class PasswordResetService {
     private readonly repo: AuthRepository,
     private readonly password: PasswordService,
     private readonly token: TokenService,
+    private readonly revocation: TokenRevocationService,
     private readonly config: ConfigService,
     private readonly limiter: IdentifierRateLimiter,
     @Inject(NOTIFICATION_PORT) private readonly mail: NotificationPort,
@@ -74,6 +76,11 @@ export class PasswordResetService {
     // Still atomic: a concurrent reset with the same token may have won.
     const userId = await this.repo.applyPasswordReset(tokenHash, passwordHash);
     if (!userId) throw invalidToken();
+
+    // B-02: revoke access tokens already issued, not just the refresh family —
+    // a stale access token would otherwise keep the session alive after a
+    // password reset (e.g. an account recovered from compromise).
+    await this.revocation.revokeUserTokens(userId);
 
     recordAudit(req, {
       action: 'auth.password_reset',

@@ -51,7 +51,7 @@ describe('BuildsService', () => {
     stat: ReturnType<typeof vi.fn>;
     getObjectStream: ReturnType<typeof vi.fn>;
   };
-  const config = { get: (key: string) => (key === 'jwt.accessSecret' ? SECRET : undefined) };
+  const config = { get: (key: string) => (key === 'builds.playTokenSecret' ? SECRET : undefined) };
   let redis: ReturnType<typeof fakeRedis>;
   let service: BuildsService;
 

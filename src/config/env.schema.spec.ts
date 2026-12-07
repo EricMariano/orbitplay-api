@@ -8,6 +8,7 @@ const validEnv = {
   REDIS_URL: 'redis://localhost:6379',
   JWT_ACCESS_SECRET: 'a',
   JWT_REFRESH_SECRET: 'b',
+  BUILD_PLAY_TOKEN_SECRET: 'p',
   ACCESS_TOKEN_TTL: '15m',
   REFRESH_TOKEN_TTL: '30d',
   JWT_ISSUER: 'orbitplay-api',
@@ -71,8 +72,74 @@ describe('validateEnv', () => {
     ).toThrowError(/JWT_REFRESH_SECRET must differ/);
   });
 
+  // B-01: the play token must have its own key.
+  describe('BUILD_PLAY_TOKEN_SECRET', () => {
+    it('fails fast and names the variable when missing', () => {
+      const missing: Partial<typeof validEnv> = { ...validEnv };
+      delete missing.BUILD_PLAY_TOKEN_SECRET;
+      expect(() => validateEnv(missing)).toThrowError(/BUILD_PLAY_TOKEN_SECRET/);
+    });
+
+    it('rejects a play secret equal to the access or refresh JWT secret', () => {
+      expect(() =>
+        validateEnv({ ...validEnv, BUILD_PLAY_TOKEN_SECRET: validEnv.JWT_ACCESS_SECRET }),
+      ).toThrowError(/BUILD_PLAY_TOKEN_SECRET must differ/);
+      expect(() =>
+        validateEnv({ ...validEnv, BUILD_PLAY_TOKEN_SECRET: validEnv.JWT_REFRESH_SECRET }),
+      ).toThrowError(/BUILD_PLAY_TOKEN_SECRET must differ/);
+    });
+
+    it('requires a long random play secret in production only', () => {
+      const prod = {
+        ...validEnv,
+        NODE_ENV: 'production',
+        JWT_ACCESS_SECRET: 'x'.repeat(40),
+        JWT_REFRESH_SECRET: 'y'.repeat(40),
+      };
+      expect(() => validateEnv({ ...prod, BUILD_PLAY_TOKEN_SECRET: 'p' })).toThrowError(
+        /BUILD_PLAY_TOKEN_SECRET/,
+      );
+      expect(() => validateEnv({ ...prod, BUILD_PLAY_TOKEN_SECRET: 'z'.repeat(40) })).not.toThrow();
+      // Same short value stays valid outside production.
+      expect(() => validateEnv({ ...validEnv, BUILD_PLAY_TOKEN_SECRET: 'p' })).not.toThrow();
+    });
+  });
+
+  // B-02: production caps the access-token lifetime.
+  describe('ACCESS_TOKEN_TTL', () => {
+    const prod = {
+      ...validEnv,
+      NODE_ENV: 'production',
+      JWT_ACCESS_SECRET: 'x'.repeat(40),
+      JWT_REFRESH_SECRET: 'y'.repeat(40),
+      BUILD_PLAY_TOKEN_SECRET: 'z'.repeat(40),
+    };
+
+    it('rejects a TTL above 15m in production', () => {
+      expect(() => validateEnv({ ...prod, ACCESS_TOKEN_TTL: '365d' })).toThrowError(
+        /ACCESS_TOKEN_TTL must not exceed 15m/,
+      );
+      expect(() => validateEnv({ ...prod, ACCESS_TOKEN_TTL: '16m' })).toThrowError(
+        /ACCESS_TOKEN_TTL/,
+      );
+    });
+
+    it('accepts 15m (and below) in production', () => {
+      expect(() => validateEnv({ ...prod, ACCESS_TOKEN_TTL: '15m' })).not.toThrow();
+      expect(() => validateEnv({ ...prod, ACCESS_TOKEN_TTL: '900s' })).not.toThrow();
+    });
+
+    it('stays permissive outside production', () => {
+      expect(() => validateEnv({ ...validEnv, ACCESS_TOKEN_TTL: '365d' })).not.toThrow();
+    });
+  });
+
   it('requires long random JWT secrets in production only', () => {
-    const strong = { JWT_ACCESS_SECRET: 'x'.repeat(40), JWT_REFRESH_SECRET: 'y'.repeat(40) };
+    const strong = {
+      JWT_ACCESS_SECRET: 'x'.repeat(40),
+      JWT_REFRESH_SECRET: 'y'.repeat(40),
+      BUILD_PLAY_TOKEN_SECRET: 'z'.repeat(40),
+    };
     expect(() => validateEnv({ ...validEnv, NODE_ENV: 'production' })).toThrowError(
       /at least 32 characters/,
     );
@@ -94,6 +161,7 @@ describe('validateEnv', () => {
       NODE_ENV: 'production',
       JWT_ACCESS_SECRET: 'x'.repeat(40),
       JWT_REFRESH_SECRET: 'y'.repeat(40),
+      BUILD_PLAY_TOKEN_SECRET: 'z'.repeat(40),
     };
     expect(() => validateEnv({ ...prod, STORAGE_ACCESS_KEY: 'minioadmin' })).toThrowError(
       /STORAGE_ACCESS_KEY/,

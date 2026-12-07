@@ -9,6 +9,7 @@ const baseEnv = {
   REDIS_URL: 'redis://localhost:6379',
   JWT_ACCESS_SECRET: 'a',
   JWT_REFRESH_SECRET: 'b',
+  BUILD_PLAY_TOKEN_SECRET: 'p',
   ACCESS_TOKEN_TTL: '15m',
   REFRESH_TOKEN_TTL: '30d',
   JWT_ISSUER: 'orbitplay-api',
@@ -74,6 +75,7 @@ describe('buildConfig — BUILD_MALWARE_SCAN_BYPASS', () => {
       NODE_ENV: 'production',
       JWT_ACCESS_SECRET: 'x'.repeat(40),
       JWT_REFRESH_SECRET: 'y'.repeat(40),
+      BUILD_PLAY_TOKEN_SECRET: 'z'.repeat(40),
       BUILD_MALWARE_SCAN_BYPASS: 'true',
     });
     expect(() => buildConfig(env)).toThrow(/not allowed in production/);
@@ -86,6 +88,7 @@ describe('buildConfig — clamd', () => {
     NODE_ENV: 'production',
     JWT_ACCESS_SECRET: 'x'.repeat(40),
     JWT_REFRESH_SECRET: 'y'.repeat(40),
+    BUILD_PLAY_TOKEN_SECRET: 'z'.repeat(40),
   };
 
   it('defaults to localhost:3310 outside production', () => {

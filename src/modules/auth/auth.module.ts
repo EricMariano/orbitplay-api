@@ -11,6 +11,7 @@ import { IdentifierRateLimiter } from './identifier-rate-limiter';
 import { InviteService } from './invite.service';
 import { PasswordResetService } from './password-reset.service';
 import { PasswordService } from './password.service';
+import { TokenRevocationService } from './token-revocation.service';
 import { TokenService } from './token.service';
 
 @Module({
@@ -55,12 +56,22 @@ import { TokenService } from './token.service';
     AuthRepository,
     PasswordService,
     TokenService,
+    TokenRevocationService,
     IdentifierRateLimiter,
     InviteService,
     PasswordResetService,
   ],
   // InviteService and PasswordResetService are exported so OrgsService depends
   // on just those (B-15) instead of the whole AuthService.
-  exports: [JwtModule, PasswordService, AuthService, InviteService, PasswordResetService],
+  // TokenRevocationService is exported so the JwtAuthGuard (global) and orgs
+  // can revoke/consult the access-token denylist via a service (B-02).
+  exports: [
+    JwtModule,
+    PasswordService,
+    AuthService,
+    InviteService,
+    PasswordResetService,
+    TokenRevocationService,
+  ],
 })
 export class AuthModule {}
