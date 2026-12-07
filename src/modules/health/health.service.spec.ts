@@ -27,53 +27,71 @@ describe('HealthService', () => {
 
   afterEach(() => vi.useRealTimers());
 
-  it('is ok when database, Redis and storage answer', async () => {
-    await expect(health.check()).resolves.toEqual({
-      status: 'ok',
-      checks: { database: 'up', redis: 'up', storage: 'up' },
+  describe('liveness', () => {
+    it('is ok without touching any dependency', () => {
+      expect(health.liveness()).toEqual({ status: 'ok' });
+      expect(db.execute).not.toHaveBeenCalled();
+      expect(redis.ping).not.toHaveBeenCalled();
+      expect(storage.healthCheck).not.toHaveBeenCalled();
+      expect(queue.healthCheck).not.toHaveBeenCalled();
     });
   });
 
-  it('reports the failing dependency down, and the rest up', async () => {
-    redis.ping.mockRejectedValue(new Error('ECONNREFUSED'));
-
-    await expect(health.check()).resolves.toEqual({
-      status: 'error',
-      checks: { database: 'up', redis: 'down', storage: 'up' },
-    });
-  });
-
-  // A probe must never hang: an orchestrator waiting on it can't tell "slow" from "dead".
-  it('reports a dependency that never answers as down after 3 s', async () => {
-    vi.useFakeTimers();
-    db.execute.mockReturnValue(new Promise(() => {}));
-
-    const report = health.check();
-    await vi.advanceTimersByTimeAsync(2_999);
-    let settled = false;
-    void report.then(() => (settled = true));
-    await Promise.resolve();
-    expect(settled).toBe(false);
-
-    await vi.advanceTimersByTimeAsync(1);
-    await expect(report).resolves.toEqual({
-      status: 'error',
-      checks: { database: 'down', redis: 'up', storage: 'up' },
-    });
-  });
-
-  it('readiness also needs the job queue', async () => {
-    await expect(health.checkReady()).resolves.toMatchObject({
-      status: 'ok',
-      checks: { queue: 'up' },
+  describe('readiness', () => {
+    it('is ready when database, Redis, storage and the queue all answer', async () => {
+      await expect(health.readiness()).resolves.toEqual({
+        ready: true,
+        checks: { database: 'up', redis: 'up', storage: 'up', queue: 'up' },
+      });
     });
 
-    queue.healthCheck.mockRejectedValue(new Error('queue unreachable'));
-    await expect(health.checkReady()).resolves.toEqual({
-      status: 'error',
-      checks: { database: 'up', redis: 'up', storage: 'up', queue: 'down' },
+    it('is not ready when any dependency is down, and names it in the detail', async () => {
+      redis.ping.mockRejectedValue(new Error('ECONNREFUSED'));
+
+      await expect(health.readiness()).resolves.toEqual({
+        ready: false,
+        checks: { database: 'up', redis: 'down', storage: 'up', queue: 'up' },
+      });
     });
-    // Liveness doesn't look at the queue: a queue blip mustn't restart the API.
-    await expect(health.check()).resolves.toMatchObject({ status: 'ok' });
+
+    it('reports a dependency that never answers as down after 3 s', async () => {
+      vi.useFakeTimers();
+      db.execute.mockReturnValue(new Promise(() => {}));
+
+      const result = health.readiness();
+      await vi.advanceTimersByTimeAsync(2_999);
+      let settled = false;
+      void result.then(() => (settled = true));
+      await Promise.resolve();
+      expect(settled).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(result).resolves.toEqual({
+        ready: false,
+        checks: { database: 'down', redis: 'up', storage: 'up', queue: 'up' },
+      });
+    });
+
+    it('caches the result so a burst of probes costs one dependency round', async () => {
+      await health.readiness();
+      await health.readiness();
+      await health.readiness();
+
+      // Each dependency probed once despite three readiness calls in the window.
+      expect(db.execute).toHaveBeenCalledTimes(1);
+      expect(redis.ping).toHaveBeenCalledTimes(1);
+      expect(storage.healthCheck).toHaveBeenCalledTimes(1);
+      expect(queue.healthCheck).toHaveBeenCalledTimes(1);
+    });
+
+    it('probes again after the cache window expires', async () => {
+      vi.useFakeTimers();
+      await health.readiness();
+      expect(db.execute).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(2_001);
+      await health.readiness();
+      expect(db.execute).toHaveBeenCalledTimes(2);
+    });
   });
 });

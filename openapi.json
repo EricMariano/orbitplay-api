@@ -90,7 +90,7 @@
     },
     "/health": {
       "get": {
-        "operationId": "HealthController_get",
+        "operationId": "HealthController_liveness",
         "parameters": [],
         "responses": {
           "200": {
