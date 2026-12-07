@@ -200,7 +200,9 @@ export class BuildsService {
   }
 
   private playSecret(): string {
-    return this.config.get<string>('jwt.accessSecret')!;
+    // Dedicated key (B-01): not the JWT access secret, so rotating that one
+    // doesn't kill live play links and a leak here can't touch sessions.
+    return this.config.get<string>('builds.playTokenSecret')!;
   }
 
   /**

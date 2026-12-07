@@ -8,6 +8,7 @@ import { AuthController } from './auth.controller';
 import { AuthRepository } from './auth.repository';
 import { AuthService } from './auth.service';
 import { PasswordService } from './password.service';
+import { TokenRevocationService } from './token-revocation.service';
 import { TokenService } from './token.service';
 
 @Module({
@@ -43,7 +44,10 @@ import { TokenService } from './token.service';
     }),
   ],
   controllers: [AuthController],
-  providers: [AuthService, AuthRepository, PasswordService, TokenService],
-  exports: [JwtModule, PasswordService, AuthService],
+  providers: [AuthService, AuthRepository, PasswordService, TokenService, TokenRevocationService],
+  // TokenRevocationService is exported so the JwtAuthGuard (global) and other
+  // modules (orgs) can revoke/consult the access-token denylist via a service,
+  // never reaching into Redis or a repository directly.
+  exports: [JwtModule, PasswordService, AuthService, TokenRevocationService],
 })
 export class AuthModule {}
