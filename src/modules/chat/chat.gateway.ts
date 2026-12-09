@@ -80,6 +80,8 @@ export class ChatGateway implements OnGatewayInit, OnGatewayConnection, OnGatewa
       payload = await this.jwt.verifyAsync<AccessTokenPayload>(token, {
         secret: this.config.get<string>('jwt.accessSecret'),
         algorithms: [JWT_ALGORITHM],
+        issuer: this.config.get<string>('jwt.issuer'),
+        audience: this.config.get<string>('jwt.audience'),
       });
     } catch {
       return this.reject(client, 'Sessão inválida ou expirada');

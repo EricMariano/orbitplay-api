@@ -42,6 +42,8 @@ export class JwtAuthGuard implements CanActivate {
       payload = await this.jwt.verifyAsync<AccessTokenPayload>(token, {
         secret: this.config.get<string>('jwt.accessSecret'),
         algorithms: [JWT_ALGORITHM],
+        issuer: this.config.get<string>('jwt.issuer'),
+        audience: this.config.get<string>('jwt.audience'),
       });
     } catch {
       throw AppException.unauthorized('Sessão inválida ou expirada');

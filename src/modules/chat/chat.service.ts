@@ -8,6 +8,7 @@ import { recordAudit } from '../../shared/audit/audit-context';
 import type { AuthUser } from '../../shared/auth/roles';
 import { AppException } from '../../shared/errors/app.exception';
 import { ErrorCode } from '../../shared/errors/error-envelope';
+import { isUniqueViolation } from '../../shared/errors/unique-violation';
 import type { Page, PaginationQuery } from '../../shared/pagination/pagination';
 import { slugify } from '../../shared/util/slugify';
 import { GamesService } from '../games/games.service';
@@ -78,7 +79,8 @@ export class ChatService {
       });
       return toChannelView(created);
     } catch (err) {
-      if (isUniqueViolation(err)) throw AppException.conflict('Já existe um canal com esse nome');
+      if (isUniqueViolation(err, 'chat_channels_game_slug_unique'))
+        throw AppException.conflict('Já existe um canal com esse nome');
       throw err;
     }
   }
@@ -282,14 +284,4 @@ function toMessageView(row: MessageRecord): ChatMessageView {
     status: row.status,
     createdAt: row.createdAt.toISOString(),
   };
-}
-
-/**
- * Drizzle wraps the driver error in a `DrizzleQueryError` whose own `.code`
- * is `undefined` — the real `PostgresError` (with `.code`) sits on `.cause`.
- */
-function isUniqueViolation(err: unknown): boolean {
-  const code = (err as { code?: string } | null)?.code;
-  const causeCode = (err as { cause?: { code?: string } } | null)?.cause?.code;
-  return code === '23505' || causeCode === '23505';
 }

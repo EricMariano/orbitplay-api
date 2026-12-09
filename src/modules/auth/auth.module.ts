@@ -7,6 +7,9 @@ import { RedisThrottlerStorage } from '../../infra/redis/redis-throttler.storage
 import { AuthController } from './auth.controller';
 import { AuthRepository } from './auth.repository';
 import { AuthService } from './auth.service';
+import { IdentifierRateLimiter } from './identifier-rate-limiter';
+import { InviteService } from './invite.service';
+import { PasswordResetService } from './password-reset.service';
 import { PasswordService } from './password.service';
 import { TokenRevocationService } from './token-revocation.service';
 import { TokenService } from './token.service';
@@ -19,7 +22,11 @@ import { TokenService } from './token.service';
       inject: [ConfigService],
       useFactory: (config: ConfigService) => ({
         secret: config.get<string>('jwt.accessSecret'),
-        signOptions: { expiresIn: config.get<DurationString>('jwt.accessTtl') },
+        signOptions: {
+          expiresIn: config.get<DurationString>('jwt.accessTtl'),
+          issuer: config.get<string>('jwt.issuer'),
+          audience: config.get<string>('jwt.audience'),
+        },
       }),
     }),
     ThrottlerModule.forRootAsync({
@@ -44,10 +51,27 @@ import { TokenService } from './token.service';
     }),
   ],
   controllers: [AuthController],
-  providers: [AuthService, AuthRepository, PasswordService, TokenService, TokenRevocationService],
-  // TokenRevocationService is exported so the JwtAuthGuard (global) and other
-  // modules (orgs) can revoke/consult the access-token denylist via a service,
-  // never reaching into Redis or a repository directly.
-  exports: [JwtModule, PasswordService, AuthService, TokenRevocationService],
+  providers: [
+    AuthService,
+    AuthRepository,
+    PasswordService,
+    TokenService,
+    TokenRevocationService,
+    IdentifierRateLimiter,
+    InviteService,
+    PasswordResetService,
+  ],
+  // InviteService and PasswordResetService are exported so OrgsService depends
+  // on just those (B-15) instead of the whole AuthService.
+  // TokenRevocationService is exported so the JwtAuthGuard (global) and orgs
+  // can revoke/consult the access-token denylist via a service (B-02).
+  exports: [
+    JwtModule,
+    PasswordService,
+    AuthService,
+    InviteService,
+    PasswordResetService,
+    TokenRevocationService,
+  ],
 })
 export class AuthModule {}

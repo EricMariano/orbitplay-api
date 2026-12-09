@@ -7,6 +7,7 @@ import { ChatRealtimeService } from '../chat/chat.realtime';
 import { DashboardKpiCache } from '../../infra/redis/dashboard-kpi-cache';
 import { recordAudit } from '../../shared/audit/audit-context';
 import { AppException } from '../../shared/errors/app.exception';
+import { isUniqueViolation } from '../../shared/errors/unique-violation';
 import type { Page } from '../../shared/pagination/pagination';
 import { STORAGE_PORT, type StoragePort } from '../../shared/ports/storage.port';
 import { STUDIO_ROLES, type RoleValue } from '../../shared/auth/roles';
@@ -499,9 +500,7 @@ function contentTypeFromKey(storageKey: string): string | null {
  */
 function rethrowSlugTaken(slug: string) {
   return (err: unknown): never => {
-    const code = (err as { code?: string } | null)?.code;
-    const causeCode = (err as { cause?: { code?: string } } | null)?.cause?.code;
-    if (code === '23505' || causeCode === '23505') {
+    if (isUniqueViolation(err, 'games_org_slug_unique')) {
       throw AppException.conflict(`Já existe um jogo com o slug "${slug}"`);
     }
     throw err;

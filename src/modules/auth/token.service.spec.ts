@@ -6,6 +6,8 @@ import { TokenService } from './token.service';
 
 const ACCESS_SECRET = 'access-secret-for-specs-0123456789abcdef';
 const REFRESH_SECRET = 'refresh-secret-for-specs-0123456789abcdef';
+const ISSUER = 'orbitplay-api';
+const AUDIENCE = 'orbitplay-web';
 const USER = '01920000-0000-7000-8000-0000000000c1';
 const ORG = '01920000-0000-7000-8000-0000000000a1';
 const UUID_V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -18,6 +20,8 @@ describe('TokenService', () => {
     'jwt.refreshSecret': REFRESH_SECRET,
     'jwt.refreshTtl': '30d',
     'jwt.refreshTtlMs': 30 * 24 * 3600 * 1000,
+    'jwt.issuer': ISSUER,
+    'jwt.audience': AUDIENCE,
   };
   const config = { get: (key: string) => settings[key] } as unknown as ConfigService;
   const jwt = new JwtService();
@@ -132,5 +136,76 @@ describe('TokenService', () => {
 
     await expect(tokens.verifyRefreshToken(hs512)).rejects.toThrow();
     await expect(tokens.verifyRefreshToken(unsigned)).rejects.toThrow();
+  });
+
+  // B-11 (ORB-191): iss/aud are set on sign and required on verify, so a token
+  // minted by another service that merely shares the secret is still rejected.
+  describe('issuer / audience pinning', () => {
+    it('stamps the configured iss and aud on both token kinds', async () => {
+      const access = await tokens.signAccessToken({ sub: USER, org: ORG, role: 'owner' });
+      const { token: refresh } = await tokens.createRefreshToken({
+        userId: USER,
+        organizationId: ORG,
+      });
+
+      for (const [token, secret] of [
+        [access, ACCESS_SECRET],
+        [refresh, REFRESH_SECRET],
+      ] as const) {
+        const claims = await jwt.verifyAsync<{ iss: string; aud: string }>(token, { secret });
+        expect(claims.iss).toBe(ISSUER);
+        expect(claims.aud).toBe(AUDIENCE);
+      }
+    });
+
+    it('accepts a refresh token carrying the right iss and aud', async () => {
+      const { token } = await tokens.createRefreshToken({ userId: USER, organizationId: ORG });
+      await expect(tokens.verifyRefreshToken(token)).resolves.toMatchObject({
+        sub: USER,
+        org: ORG,
+      });
+    });
+
+    it('rejects a refresh token with the wrong issuer, even with the right secret', async () => {
+      const token = await jwt.signAsync(
+        { sub: USER, org: ORG, familyId: 'f', tokenId: 't' },
+        {
+          secret: REFRESH_SECRET,
+          algorithm: 'HS256',
+          issuer: 'someone-else',
+          audience: AUDIENCE,
+          expiresIn: '1h',
+        },
+      );
+      await expect(tokens.verifyRefreshToken(token)).rejects.toThrow(/jwt issuer invalid/);
+    });
+
+    it('rejects a refresh token with the wrong audience, even with the right secret', async () => {
+      const token = await jwt.signAsync(
+        { sub: USER, org: ORG, familyId: 'f', tokenId: 't' },
+        {
+          secret: REFRESH_SECRET,
+          algorithm: 'HS256',
+          issuer: ISSUER,
+          audience: 'some-other-aud',
+          expiresIn: '1h',
+        },
+      );
+      await expect(tokens.verifyRefreshToken(token)).rejects.toThrow(/jwt audience invalid/);
+    });
+
+    it('rejects a token signed with the wrong algorithm (HS512), even with iss/aud set', async () => {
+      const token = await jwt.signAsync(
+        { sub: USER, org: ORG, familyId: 'f', tokenId: 't' },
+        {
+          secret: REFRESH_SECRET,
+          algorithm: 'HS512',
+          issuer: ISSUER,
+          audience: AUDIENCE,
+          expiresIn: '1h',
+        },
+      );
+      await expect(tokens.verifyRefreshToken(token)).rejects.toThrow(/invalid algorithm/);
+    });
   });
 });

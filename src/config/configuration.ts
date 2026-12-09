@@ -42,6 +42,14 @@ export function buildConfig(env: Env) {
     },
     database: {
       url: env.DATABASE_URL,
+      pool: {
+        /** Max connections in the API pool. */
+        max: env.DATABASE_POOL_MAX,
+        /** Seconds an idle connection is kept before being closed. */
+        idleTimeout: env.DATABASE_POOL_IDLE_TIMEOUT,
+        /** Seconds a connection may live before it is recycled; 0 = no ceiling. */
+        maxLifetime: env.DATABASE_POOL_MAX_LIFETIME,
+      },
     },
     redis: {
       url: env.REDIS_URL,
@@ -52,6 +60,9 @@ export function buildConfig(env: Env) {
       accessTtl: env.ACCESS_TOKEN_TTL,
       refreshTtl: env.REFRESH_TOKEN_TTL,
       refreshTtlMs: durationToMs(env.REFRESH_TOKEN_TTL),
+      /** Fixed iss/aud set on sign and required on verify (access + refresh). */
+      issuer: env.JWT_ISSUER,
+      audience: env.JWT_AUDIENCE,
     },
     storage: {
       endpoint: env.STORAGE_ENDPOINT,

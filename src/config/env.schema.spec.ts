@@ -11,6 +11,8 @@ const validEnv = {
   BUILD_PLAY_TOKEN_SECRET: 'p',
   ACCESS_TOKEN_TTL: '15m',
   REFRESH_TOKEN_TTL: '30d',
+  JWT_ISSUER: 'orbitplay-api',
+  JWT_AUDIENCE: 'orbitplay-web',
   STORAGE_ENDPOINT: 'http://localhost:9000',
   STORAGE_BUCKET: 'bucket',
   STORAGE_ACCESS_KEY: 'k',
@@ -239,6 +241,42 @@ describe('validateEnv', () => {
         expect(() => validateEnv({ ...validEnv, TRUST_PROXY: value })).toThrowError(/TRUST_PROXY/);
       },
     );
+  });
+
+  describe('DATABASE_POOL_*', () => {
+    it('defaults to the previous hard-coded pool so an existing .env keeps booting', () => {
+      const env = validateEnv({ ...validEnv });
+      expect(env.DATABASE_POOL_MAX).toBe(10);
+      expect(env.DATABASE_POOL_IDLE_TIMEOUT).toBe(30);
+      expect(env.DATABASE_POOL_MAX_LIFETIME).toBe(0);
+    });
+
+    it('coerces configured values', () => {
+      const env = validateEnv({
+        ...validEnv,
+        DATABASE_POOL_MAX: '25',
+        DATABASE_POOL_IDLE_TIMEOUT: '60',
+        DATABASE_POOL_MAX_LIFETIME: '1800',
+      });
+      expect(env.DATABASE_POOL_MAX).toBe(25);
+      expect(env.DATABASE_POOL_IDLE_TIMEOUT).toBe(60);
+      expect(env.DATABASE_POOL_MAX_LIFETIME).toBe(1800);
+    });
+
+    it.each(['0', '-1', '1.5', 'ten'])('rejects DATABASE_POOL_MAX=%s', (value) => {
+      expect(() => validateEnv({ ...validEnv, DATABASE_POOL_MAX: value })).toThrowError(
+        /DATABASE_POOL_MAX/,
+      );
+    });
+
+    it('accepts DATABASE_POOL_MAX_LIFETIME=0 (no ceiling) but rejects a negative value', () => {
+      expect(
+        validateEnv({ ...validEnv, DATABASE_POOL_MAX_LIFETIME: '0' }).DATABASE_POOL_MAX_LIFETIME,
+      ).toBe(0);
+      expect(() => validateEnv({ ...validEnv, DATABASE_POOL_MAX_LIFETIME: '-1' })).toThrowError(
+        /DATABASE_POOL_MAX_LIFETIME/,
+      );
+    });
   });
 
   describe('LOGIN_BACKOFF_*', () => {

@@ -22,6 +22,10 @@ export default defineConfig({
     env: {
       NODE_ENV: 'test',
       DATABASE_URL: testDatabaseUrl,
+      // Fixed JWT iss/aud (B-11): set on sign, required on verify. Pinned here
+      // so the e2e suite doesn't depend on them being present in a local .env.
+      JWT_ISSUER: 'orbitplay-api',
+      JWT_AUDIENCE: 'orbitplay-web',
       // B-01: dedicated play-token key, distinct from the JWT secrets in .env.
       // Set here so the suite doesn't depend on a freshly added .env line.
       BUILD_PLAY_TOKEN_SECRET: 'e2e-play-token-secret-distinct',

@@ -85,6 +85,22 @@ export const envSchema = z
     DATABASE_URL: z.string().min(1, 'DATABASE_URL is required'),
     REDIS_URL: z.string().min(1, 'REDIS_URL is required'),
 
+    /**
+     * Postgres connection pool for the API process. All three are optional
+     * with defaults that reproduce the previous hard-coded behaviour, so an
+     * existing `.env` keeps booting unchanged (same pattern as `TRUST_PROXY`).
+     *   - DATABASE_POOL_MAX: max connections in the pool (was a fixed 10).
+     *   - DATABASE_POOL_IDLE_TIMEOUT: seconds an idle connection is kept before
+     *     it is closed (was a fixed 30).
+     *   - DATABASE_POOL_MAX_LIFETIME: seconds a connection may live before it is
+     *     recycled, regardless of activity. `0` means no ceiling — the previous
+     *     behaviour (postgres-js never force-recycled). A positive value caps
+     *     how long a stale connection (e.g. after a failover) can linger.
+     */
+    DATABASE_POOL_MAX: z.coerce.number().int().positive().default(10),
+    DATABASE_POOL_IDLE_TIMEOUT: z.coerce.number().int().positive().default(30),
+    DATABASE_POOL_MAX_LIFETIME: z.coerce.number().int().nonnegative().default(0),
+
     JWT_ACCESS_SECRET: z.string().min(1, 'JWT_ACCESS_SECRET is required'),
     JWT_REFRESH_SECRET: z.string().min(1, 'JWT_REFRESH_SECRET is required'),
     /**
@@ -96,6 +112,16 @@ export const envSchema = z
     BUILD_PLAY_TOKEN_SECRET: z.string().min(1, 'BUILD_PLAY_TOKEN_SECRET is required'),
     ACCESS_TOKEN_TTL: durationString,
     REFRESH_TOKEN_TTL: durationString,
+
+    /**
+     * Fixed `iss`/`aud` claims, set on every token this API signs and required
+     * on every token it verifies (access + refresh). Pinning them — alongside
+     * the HS256 algorithm — means a token minted by another service or
+     * environment that happens to share the secret is still rejected, instead
+     * of relying on the shared secret alone.
+     */
+    JWT_ISSUER: z.string().min(1, 'JWT_ISSUER is required'),
+    JWT_AUDIENCE: z.string().min(1, 'JWT_AUDIENCE is required'),
 
     STORAGE_ENDPOINT: z.string().url('STORAGE_ENDPOINT must be a URL'),
     STORAGE_BUCKET: z.string().min(1, 'STORAGE_BUCKET is required'),

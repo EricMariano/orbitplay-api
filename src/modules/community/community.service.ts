@@ -5,6 +5,7 @@ import { REDIS_CLIENT } from '../../infra/redis/redis.module';
 import { recordAudit } from '../../shared/audit/audit-context';
 import { AppException } from '../../shared/errors/app.exception';
 import { ErrorCode } from '../../shared/errors/error-envelope';
+import { isUniqueViolation } from '../../shared/errors/unique-violation';
 import type { AuthUser } from '../../shared/auth/roles';
 import type { Page, PaginationQuery } from '../../shared/pagination/pagination';
 import { GamesService } from '../games/games.service';
@@ -145,7 +146,7 @@ export class CommunityService {
       );
       return toReviewView(created);
     } catch (err) {
-      if (isUniqueViolation(err)) {
+      if (isUniqueViolation(err, 'game_reviews_unique')) {
         throw AppException.conflict('Jogador já avaliou este jogo');
       }
       throw err;
@@ -209,15 +210,4 @@ function toReviewView(row: ReviewRecord): ReviewView {
     body: row.body,
     createdAt: row.createdAt.toISOString(),
   };
-}
-
-/**
- * Drizzle wraps the driver error in a `DrizzleQueryError` whose own `.code`
- * is `undefined` — the real `PostgresError` (with `.code`) sits on `.cause`.
- * Check both so this works whether the error arrives raw or wrapped.
- */
-function isUniqueViolation(err: unknown): boolean {
-  const code = (err as { code?: string } | null)?.code;
-  const causeCode = (err as { cause?: { code?: string } } | null)?.cause?.code;
-  return code === '23505' || causeCode === '23505';
 }

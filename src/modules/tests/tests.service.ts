@@ -12,6 +12,7 @@ import type { BuildRow, TestAudienceCriteriaRow, TestRow } from '../../infra/dat
 import { buildValidateJobId, JobName } from '../../infra/queue/queue.constants';
 import { recordAudit } from '../../shared/audit/audit-context';
 import { AppException } from '../../shared/errors/app.exception';
+import { isUniqueViolation } from '../../shared/errors/unique-violation';
 import { QUEUE_PORT, type QueuePort } from '../../shared/ports/queue.port';
 import { STORAGE_PORT, type StoragePort } from '../../shared/ports/storage.port';
 import {
@@ -758,18 +759,4 @@ function dateYearsAgo(years: number): string {
   const now = new Date();
   const d = new Date(Date.UTC(now.getUTCFullYear() - years, now.getUTCMonth(), now.getUTCDate()));
   return d.toISOString().slice(0, 10);
-}
-
-/**
- * Drizzle wraps the driver error in a `DrizzleQueryError` whose own `.code`
- * is undefined — the real `PostgresError` (`code`, `constraint_name`) sits on
- * `.cause` (DECISIONS.md §3). Matching the constraint too, not just 23505,
- * keeps any other unique violation from passing for this one.
- */
-function isUniqueViolation(err: unknown, constraint: string): boolean {
-  const candidates = [err, (err as { cause?: unknown } | null)?.cause];
-  return candidates.some((candidate) => {
-    const e = candidate as { code?: string; constraint_name?: string } | null | undefined;
-    return e?.code === '23505' && e.constraint_name === constraint;
-  });
 }

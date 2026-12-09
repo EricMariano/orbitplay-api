@@ -7,7 +7,8 @@ import { AppException } from '../../shared/errors/app.exception';
 import { NOTIFICATION_PORT, type NotificationPort } from '../../shared/ports/notification.port';
 import { Role, type RoleValue } from '../../shared/auth/roles';
 import type { Page } from '../../shared/pagination/pagination';
-import { AuthService } from '../auth/auth.service';
+import { InviteService } from '../auth/invite.service';
+import { PasswordResetService } from '../auth/password-reset.service';
 import { ChatRealtimeService } from '../chat/chat.realtime';
 import { PasswordService } from '../auth/password.service';
 import { TokenRevocationService } from '../auth/token-revocation.service';
@@ -46,7 +47,8 @@ export class OrgsService {
     private readonly repo: OrgsRepository,
     private readonly password: PasswordService,
     private readonly config: ConfigService,
-    private readonly auth: AuthService,
+    private readonly invites: InviteService,
+    private readonly passwordReset: PasswordResetService,
     private readonly revocation: TokenRevocationService,
     @Inject(NOTIFICATION_PORT) private readonly mail: NotificationPort,
     private readonly chatRealtime: ChatRealtimeService,
@@ -174,7 +176,7 @@ export class OrgsService {
       after: omitEmail(created),
     });
 
-    const rawToken = await this.auth.issueInviteToken(membershipId, organizationId);
+    const rawToken = await this.invites.issueInviteToken(membershipId, organizationId);
     await this.sendInviteEmail(created.email, org.name, rawToken);
 
     return created;
@@ -202,7 +204,7 @@ export class OrgsService {
     const org = await this.repo.findById(organizationId);
     if (!org) throw AppException.notFound('Organização não encontrada');
 
-    const rawToken = await this.auth.reissueInviteToken(
+    const rawToken = await this.invites.reissueInviteToken(
       member.membershipId,
       organizationId,
       member.email,
@@ -437,7 +439,7 @@ export class OrgsService {
       );
     }
 
-    await this.auth.triggerPasswordReset(targetUserId);
+    await this.passwordReset.triggerPasswordReset(targetUserId);
 
     recordAudit(req, {
       action: 'org.member_password_reset_triggered',

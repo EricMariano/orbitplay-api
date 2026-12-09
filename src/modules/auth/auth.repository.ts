@@ -1,5 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { and, eq, gt, isNull, sql } from 'drizzle-orm';
+import { isUniqueViolation } from '../../shared/errors/unique-violation';
 import { DRIZZLE, type Database } from '../../infra/database/database.module';
 import { newId } from '../../infra/database/schema/_helpers';
 import { inviteTokens } from '../../infra/database/schema/invite-tokens';
@@ -28,7 +29,11 @@ export interface ActiveMembershipWithOrg extends ActiveMembership {
   organizationName: string;
 }
 
-export interface CreateStudioAccountInput {
+/** The role a signup assigns: studio onboarding is `owner`, player onboarding is `player`. */
+export type SignupRole = 'owner' | 'player';
+
+/** Input to `createAccount`: the same shape for both signup paths, differing only in `role`. */
+export interface CreateAccountInput {
   userId: string;
   email: string;
   passwordHash: string;
@@ -37,35 +42,16 @@ export interface CreateStudioAccountInput {
   organizationId: string;
   organizationName: string;
   organizationSlug: string;
+  role: SignupRole;
 }
 
-export interface CreatedStudioAccount {
+export interface CreatedAccount {
   userId: string;
   email: string;
   displayName: string;
   organizationId: string;
   organizationName: string;
-  role: 'owner';
-}
-
-export interface CreatePlayerAccountInput {
-  userId: string;
-  email: string;
-  passwordHash: string;
-  displayName: string;
-  birthdate: string;
-  organizationId: string;
-  organizationName: string;
-  organizationSlug: string;
-}
-
-export interface CreatedPlayerAccount {
-  userId: string;
-  email: string;
-  displayName: string;
-  organizationId: string;
-  organizationName: string;
-  role: 'player';
+  role: SignupRole;
 }
 
 /** A pending invite reached through a still-valid, unused token. */
@@ -101,28 +87,6 @@ export class EmailAlreadyTakenError extends Error {
 
 /** Rolls `acceptInvite`'s transaction back when the membership left `invited` meanwhile. */
 class InviteNoLongerPendingError extends Error {}
-
-function isUniqueViolation(err: unknown, constraint: string): boolean {
-  const candidates: unknown[] = [err];
-  if (err && typeof err === 'object' && 'cause' in err) {
-    candidates.push((err as { cause: unknown }).cause);
-  }
-
-  for (const candidate of candidates) {
-    if (!candidate || typeof candidate !== 'object') continue;
-    const e = candidate as {
-      code?: string;
-      constraint_name?: string;
-      constraint?: string;
-      message?: string;
-    };
-    if (e.code !== '23505') continue;
-    if (e.constraint_name === constraint || e.constraint === constraint) return true;
-    // Fallback: postgres message embeds the constraint name in quotes.
-    if (typeof e.message === 'string' && e.message.includes(`"${constraint}"`)) return true;
-  }
-  return false;
-}
 
 /** A reset token that can still be used: known, unused and not expired. */
 function usableResetToken(tokenHash: string) {
@@ -515,94 +479,21 @@ export class AuthRepository {
   }
 
   /**
-   * Atomically create user + organization + owner membership (ORB-M1-02 /
-   * DECISIONS.md §1.1). Email uniqueness is enforced by the DB unique index —
-   * a concurrent insert surfaces as EmailAlreadyTakenError. Slug collisions
-   * retry once with a short UUID suffix.
-   */
-  async createStudioAccount(input: CreateStudioAccountInput): Promise<CreatedStudioAccount> {
-    const ownerRoleId = await this.findRoleIdByKey('owner');
-    if (!ownerRoleId) {
-      throw new Error('Role "owner" missing from catalogue — run db:migrate');
-    }
-
-    try {
-      return await this.insertStudioAccount(input, ownerRoleId, input.organizationSlug);
-    } catch (err) {
-      if (err instanceof EmailAlreadyTakenError) throw err;
-      if (isUniqueViolation(err, 'users_email_unique')) {
-        throw new EmailAlreadyTakenError();
-      }
-      if (isUniqueViolation(err, 'organizations_slug_unique')) {
-        const suffix = newId().replace(/-/g, '').slice(0, 8);
-        const retrySlug = `${input.organizationSlug.slice(0, 191)}-${suffix}`;
-        try {
-          return await this.insertStudioAccount(input, ownerRoleId, retrySlug);
-        } catch (retryErr) {
-          if (isUniqueViolation(retryErr, 'users_email_unique')) {
-            throw new EmailAlreadyTakenError();
-          }
-          throw retryErr;
-        }
-      }
-      throw err;
-    }
-  }
-
-  private async insertStudioAccount(
-    input: CreateStudioAccountInput,
-    ownerRoleId: string,
-    slug: string,
-  ): Promise<CreatedStudioAccount> {
-    return this.db.transaction(async (tx) => {
-      await tx.insert(users).values({
-        id: input.userId,
-        email: input.email,
-        passwordHash: input.passwordHash,
-        displayName: input.displayName,
-        birthdate: input.birthdate,
-        isActive: true,
-      });
-
-      await tx.insert(organizations).values({
-        id: input.organizationId,
-        name: input.organizationName,
-        slug,
-        ownerUserId: input.userId,
-      });
-
-      await tx.insert(memberships).values({
-        id: newId(),
-        organizationId: input.organizationId,
-        userId: input.userId,
-        roleId: ownerRoleId,
-        status: 'active',
-      });
-
-      return {
-        userId: input.userId,
-        email: input.email,
-        displayName: input.displayName,
-        organizationId: input.organizationId,
-        organizationName: input.organizationName,
-        role: 'owner' as const,
-      };
-    });
-  }
-
-  /**
-   * Atomically create user + personal organization + player membership
-   * (ORB-M1-03). Email uniqueness is enforced by the DB unique index.
+   * Atomically create user + organization + membership in one transaction,
+   * parameterised by the signup role (ORB-M1-02/03, DECISIONS.md §1.1). The
+   * studio signup passes `owner` and a real org name/slug; the player signup
+   * passes `player` and a personal org. Email uniqueness is enforced by the DB
+   * unique index — a concurrent insert surfaces as EmailAlreadyTakenError.
    * Slug collisions retry once with a short UUID suffix.
    */
-  async createPlayerAccount(input: CreatePlayerAccountInput): Promise<CreatedPlayerAccount> {
-    const playerRoleId = await this.findRoleIdByKey('player');
-    if (!playerRoleId) {
-      throw new Error('Role "player" missing from catalogue — run db:migrate');
+  async createAccount(input: CreateAccountInput): Promise<CreatedAccount> {
+    const roleId = await this.findRoleIdByKey(input.role);
+    if (!roleId) {
+      throw new Error(`Role "${input.role}" missing from catalogue — run db:migrate`);
     }
 
     try {
-      return await this.insertPlayerAccount(input, playerRoleId, input.organizationSlug);
+      return await this.insertAccount(input, roleId, input.organizationSlug);
     } catch (err) {
       if (err instanceof EmailAlreadyTakenError) throw err;
       if (isUniqueViolation(err, 'users_email_unique')) {
@@ -612,7 +503,7 @@ export class AuthRepository {
         const suffix = newId().replace(/-/g, '').slice(0, 8);
         const retrySlug = `${input.organizationSlug.slice(0, 191)}-${suffix}`;
         try {
-          return await this.insertPlayerAccount(input, playerRoleId, retrySlug);
+          return await this.insertAccount(input, roleId, retrySlug);
         } catch (retryErr) {
           if (isUniqueViolation(retryErr, 'users_email_unique')) {
             throw new EmailAlreadyTakenError();
@@ -624,11 +515,11 @@ export class AuthRepository {
     }
   }
 
-  private async insertPlayerAccount(
-    input: CreatePlayerAccountInput,
-    playerRoleId: string,
+  private async insertAccount(
+    input: CreateAccountInput,
+    roleId: string,
     slug: string,
-  ): Promise<CreatedPlayerAccount> {
+  ): Promise<CreatedAccount> {
     return this.db.transaction(async (tx) => {
       await tx.insert(users).values({
         id: input.userId,
@@ -650,7 +541,7 @@ export class AuthRepository {
         id: newId(),
         organizationId: input.organizationId,
         userId: input.userId,
-        roleId: playerRoleId,
+        roleId,
         status: 'active',
       });
 
@@ -660,7 +551,7 @@ export class AuthRepository {
         displayName: input.displayName,
         organizationId: input.organizationId,
         organizationName: input.organizationName,
-        role: 'player' as const,
+        role: input.role,
       };
     });
   }

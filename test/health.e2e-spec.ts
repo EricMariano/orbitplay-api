@@ -14,18 +14,20 @@ describe('Health (e2e)', () => {
     await app.close();
   });
 
-  it('GET /health reports db, redis and storage up (criterion #1)', async () => {
+  it('GET /health is a trivial liveness probe: 200 { status: ok }, no dependency detail', async () => {
     const res = await request(app.getHttpServer()).get('/health');
     expect(res.status).toBe(200);
-    expect(res.body.status).toBe('ok');
-    expect(res.body.checks).toEqual({ database: 'up', redis: 'up', storage: 'up' });
+    expect(res.body).toEqual({ status: 'ok' });
+    // Liveness must not expose which dependencies exist or their state.
+    expect(res.body.checks).toBeUndefined();
   });
 
-  it('GET /health/ready additionally reports the queue up (M15)', async () => {
+  it('GET /health/ready is 200 { status: ok } when dependencies are up, without naming them', async () => {
     const res = await request(app.getHttpServer()).get('/health/ready');
     expect(res.status).toBe(200);
-    expect(res.body.status).toBe('ok');
-    expect(res.body.checks).toEqual({ database: 'up', redis: 'up', storage: 'up', queue: 'up' });
+    expect(res.body).toEqual({ status: 'ok' });
+    // Readiness must not advertise which dependency is down to anonymous callers.
+    expect(res.body.checks).toBeUndefined();
   });
 
   it('GET /health/ready requires no authentication', async () => {

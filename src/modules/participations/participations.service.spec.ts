@@ -223,7 +223,10 @@ describe('ParticipationsService', () => {
 
     it('409s when reserveParticipation reports a unique violation (already active)', async () => {
       repo.findTestById.mockResolvedValue(makeTestRow());
-      repo.reserveParticipation.mockRejectedValue({ code: '23505' });
+      repo.reserveParticipation.mockRejectedValue({
+        code: '23505',
+        constraint_name: 'participations_active_test_user_unique',
+      });
       await expect(service.join(TEST_ID, USER_ID)).rejects.toMatchObject({ status: 409 });
     });
 

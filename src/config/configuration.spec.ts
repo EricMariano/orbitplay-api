@@ -12,6 +12,8 @@ const baseEnv = {
   BUILD_PLAY_TOKEN_SECRET: 'p',
   ACCESS_TOKEN_TTL: '15m',
   REFRESH_TOKEN_TTL: '30d',
+  JWT_ISSUER: 'orbitplay-api',
+  JWT_AUDIENCE: 'orbitplay-web',
   STORAGE_ENDPOINT: 'http://localhost:9000',
   STORAGE_BUCKET: 'bucket',
   STORAGE_ACCESS_KEY: 'k',
@@ -102,6 +104,30 @@ describe('buildConfig — clamd', () => {
     expect(buildConfig(validateEnv({ ...prodEnv, CLAMD_HOST: 'clamav' })).builds.clamd.host).toBe(
       'clamav',
     );
+  });
+});
+
+describe('buildConfig — database pool', () => {
+  it('defaults to the previous fixed pool (10 / 30s / no lifetime)', () => {
+    expect(buildConfig(validateEnv({ ...baseEnv })).database.pool).toEqual({
+      max: 10,
+      idleTimeout: 30,
+      maxLifetime: 0,
+    });
+  });
+
+  it('passes configured pool values through', () => {
+    const env = validateEnv({
+      ...baseEnv,
+      DATABASE_POOL_MAX: '25',
+      DATABASE_POOL_IDLE_TIMEOUT: '45',
+      DATABASE_POOL_MAX_LIFETIME: '1800',
+    });
+    expect(buildConfig(env).database.pool).toEqual({
+      max: 25,
+      idleTimeout: 45,
+      maxLifetime: 1800,
+    });
   });
 });
 

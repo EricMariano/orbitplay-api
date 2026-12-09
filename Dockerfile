@@ -60,7 +60,12 @@ CMD ["sh", "-c", "exec node --max-old-space-size=${WORKER_MAX_OLD_SPACE_MB} dist
 # --- api: HTTP + Socket.IO (default target) ---
 FROM runtime AS api
 EXPOSE 3000
-# Liveness: GET /health answers 200 only while Postgres, Redis and storage do.
+# Liveness (B-09 / ORB-189): GET /health is trivial — it answers 200 while the
+# process is up and touches NO dependency. That's deliberate for a restart
+# probe: a Postgres/Redis/storage outage must not make the orchestrator kill
+# every replica. Routing traffic is gated separately by readiness
+# (GET /health/ready, 503 when a dependency is down) via the orchestrator's
+# readinessProbe / load balancer, not by this HEALTHCHECK.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
   CMD ["node", "-e", "fetch('http://127.0.0.1:' + (process.env.PORT || 3000) + '/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
 CMD ["node", "dist/main.js"]

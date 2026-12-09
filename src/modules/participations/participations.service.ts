@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { toBuildView } from '../builds/build-view.mapper';
 import { BuildsRepository } from '../builds/builds.repository';
 import { AppException } from '../../shared/errors/app.exception';
+import { isUniqueViolation } from '../../shared/errors/unique-violation';
 import { ReportSnapshotCache } from '../../infra/database/report-snapshot-cache';
 import { DashboardKpiCache } from '../../infra/redis/dashboard-kpi-cache';
 import type { ParticipationRow } from '../../infra/database/schema/participations';
@@ -67,7 +68,7 @@ export class ParticipationsService {
     try {
       row = await this.repo.reserveParticipation(testId, userId);
     } catch (err) {
-      if (isUniqueViolation(err)) {
+      if (isUniqueViolation(err, 'participations_active_test_user_unique')) {
         throw AppException.conflict('Já existe uma participação ativa neste teste');
       }
       throw err;
@@ -271,12 +272,6 @@ export class ParticipationsService {
       completedAt: completedSession ? completedSession.toISOString() : null,
     };
   }
-}
-
-function isUniqueViolation(err: unknown): boolean {
-  const code = (err as { code?: string } | null)?.code;
-  const causeCode = (err as { cause?: { code?: string } } | null)?.cause?.code;
-  return code === '23505' || causeCode === '23505';
 }
 
 /** UTC `YYYY-MM-DD` for `years` years before today — matches the `date` column's string mode. */

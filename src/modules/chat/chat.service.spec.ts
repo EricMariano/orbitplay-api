@@ -106,7 +106,9 @@ describe('ChatService', () => {
     });
 
     it('turns a duplicate slug into a conflict, not a 500', async () => {
-      const duplicate = Object.assign(new Error('dup'), { cause: { code: '23505' } });
+      const duplicate = Object.assign(new Error('dup'), {
+        cause: { code: '23505', constraint_name: 'chat_channels_game_slug_unique' },
+      });
       vi.mocked(repo.createChannel).mockRejectedValueOnce(duplicate);
 
       await expect(service.createChannel(GAME_ID, studio, { name: 'Geral' })).rejects.toMatchObject(
